@@ -1627,7 +1627,9 @@ async function loadAllData(){
     // Round 91 — the card ribbon needs PO numbers from the Xero cache. Until it
     // answers, no ribbon fires (never a false alarm); then the current view
     // redraws once with the real state.
-    loadXeroPoCache().then(()=>{ if(view==='titles') renderTitles(); else if(view==='detail' && selectedId) pjFillDetail(selectedId); }).catch(e=>console.warn('Xero cache not loaded for ribbons:', e && e.message));
+    // Round 117 — "Print ordered" also needs the cache, so the title page's status
+    // spots and the Progress Report redraw too.
+    loadXeroPoCache().then(()=>{ if(view==='titles') renderTitles(); else if(view==='detail' && selectedId){ pjFillDetail(selectedId); updateDaysDisplay(selectedId); updateSectionHeaders(selectedId); } else if(view==='report') renderReport(); trkRenderSide(TRK_VIEWS.includes(view)); }).catch(e=>console.warn('Xero cache not loaded for ribbons:', e && e.message));
   }catch(e){
     setSyncStatus('error');
     if(isAuthFailure(e)){ showReconnect('Could not load data: signed out / token expired. Click Reconnect.'); console.error(e); return; }
@@ -2165,6 +2167,8 @@ function computeDayInfo(t){
       // print date rather than showing NaN (the item-15 bug, fixed at the
       // root rather than patched per-callsite).
     } else if(d<0){
+      // Round 117 (David 01-12) — not overdue once every printing the title needs has a PO.
+      if(pjPrintOrdered(t)) return {kind:'ordered', days:d, label:'Print ordered', colorClass:'ok'};
       return {kind:'overdue', days:d, label:'Print date passed', colorClass:'overdue'};
     } else {
       const cls = d<=30?'due-soon':d<=90?'notice':'ok';
@@ -2221,7 +2225,7 @@ function getSectionStatus(t,key){
       if(isPublished(t))return 'complete';
       if(!t.dates.streetDate)return 'partial';
       const pd=effPrintDate(t);
-      if(pd&&!isNaN(new Date(pd))&&new Date(pd)<new Date())return 'overdue';
+      if(pd&&!isNaN(new Date(pd))&&new Date(pd)<new Date())return pjPrintOrdered(t)?'complete':'overdue'; // Round 117
       return 'complete';
     }
     case 'print':return t.print.printEstimate?'complete':'partial';
@@ -2386,7 +2390,9 @@ function gotoCalendar(){flushPendingSave(selectedId);view='report';reportMode='c
 // Round 49 (2026-09-07) — Order Tracker nav entry, same goto* pattern as
 // every other top-level tab (flush any pending detail-page save first, then
 // swap view and re-render).
-function gotoOrderTracker(){flushPendingSave(selectedId);view='ordertracker';render();}
+// Round 117 — Order Tracker folded into To the Printer: old links open "All orders".
+// renderOrderTracker() below is kept (unused) for rollback.
+function gotoOrderTracker(){pjView='orders';gotoPrinter();}
 // Round 53 (2026-09-10, David-approved mockup: _mockups/
 // newsletter_promo_calendar_mockup_2026-09-10.html) — same goto* pattern.
 function gotoPromoCalendar(){flushPendingSave(selectedId);view='promocal';render();}
@@ -2488,6 +2494,7 @@ function unifiedStateKey(t){
   if(info.kind==='published') return 'in_print';
   if(info.kind==='overdue') return 'overdue';
   if(info.kind==='counting') return 'duesoon';
+  if(info.kind==='ordered') return 'in_progress'; // Round 117
   if(info.kind==='nodate' && info.label==='In Progress') return 'in_progress';
   return 'not_scheduled'; // covers both the plain 'Not scheduled' and 'Street: [date]' nodate variants, same grouping the old filter-printtiming's 'notscheduled' option already used
 }
@@ -6493,6 +6500,13 @@ function pjPoFor(t, terr){
   return null;
 }
 const pjDone = s => !!(s && (s.d || s.done));
+// Round 117 — every printing the title needs (UK / US not marked "not needed")
+// has a PO or is delivered. A passed print date then reads "Print ordered".
+function pjPrintOrdered(t){
+  if(!t) return false;
+  const j = pjOf(t), need = ['uk','us'].filter(k=>!j[k].skip);
+  return need.length>0 && need.every(k=>{ if(pjDone(j[k].deliv)) return true; const po = pjPoFor(t,k); return !!po && !po.pending; });
+}
 // r = red (no PO / files not sent, and late or estimates due within 14 days),
 // n = grey (not yet due, or eBook not recorded after street), a = amber
 // (ordered / files sent, not delivered), g = green (delivered / live).
@@ -6576,7 +6590,10 @@ async function sheetsPutRows(spreadsheetId, range, rows){
 // ── Board ──
 let pjFilter = 'all', pjFoldDelivered = true, pjFoldLater = true, pjOpenRow = '';
 let pjXeroErr = '';
-function gotoPrinter(openKey){ flushPendingSave(selectedId); view='printer'; if(openKey) pjOpenRow=openKey; render(); }
+let pjView = 'lines'; // Round 117 — 'lines' (the board) or 'orders' (All orders)
+function gotoPrinter(openKey){ flushPendingSave(selectedId); view='printer'; if(openKey){ pjOpenRow=openKey; pjView='lines'; } render(); }
+function pjSetView(v){ pjView = v==='orders' ? 'orders' : 'lines'; renderPrinterBoard(); }
+function pjViewToggleHtml(){ return `<span class="pj-views">${[['lines','By line'],['orders','All orders']].map(([v,l])=>`<button type="button" class="${pjView===v?'on':''}" aria-pressed="${pjView===v}" onclick="pjSetView('${v}')">${l}</button>`).join('')}</span>`; }
 // ── TRACKER TAB (Round 92, 2026-10-28, David: "Yes, but change the tab name
 // from PRINT to TRACKER") — To the Printer, Progress Report and Order Tracker
 // under one top tab, switched from a floating side menu (#trk-side, a sibling
@@ -6586,9 +6603,8 @@ function gotoPrinter(openKey){ flushPendingSave(selectedId); view='printer'; if(
 // correctly. The tab reopens the page last used on this device.
 const TRK_VIEWS = ['printer','report','ordertracker'];
 const TRK_ITEMS = [
-  {v:'printer', label:'To the Printer', sub:'Estimates, POs, proofs, delivery', go:'gotoPrinter()'},
-  {v:'report', label:'Progress Report', sub:'Where every title stands', go:'gotoReport()'},
-  {v:'ordertracker', label:'Order Tracker', sub:'Every print run, from Xero', go:'gotoOrderTracker()'}
+  {v:'printer', label:'To the Printer', sub:'Estimates, POs, proofs, delivery, all orders', go:'gotoPrinter()'},
+  {v:'report', label:'Progress Report', sub:'Where every title stands', go:'gotoReport()'}
 ];
 const TRK_LAST_KEY = 'bph-trk-last';
 function gotoTracker(){
@@ -6600,18 +6616,23 @@ function trkRenderSide(show){
   const el=document.getElementById('trk-side'); if(!el) return;
   if(!show || isPopoutReport){ el.style.display='none'; return; }
   try{ localStorage.setItem(TRK_LAST_KEY, view); }catch(e){}
-  // Red badge = To the Printer lines due or late (same count as its strip).
-  let red=0; try{ red=pjRows().filter(r=>r.st==='r').length; }catch(e){}
+  // Red badge = To the Printer PRINT lines due or late (same count as its strip, Round 117).
+  let red=0; try{ red=pjRows().filter(r=>r.st==='r' && r.terr!=='ebook').length; }catch(e){}
   el.innerHTML = '<div class="trk-side-h">Tracker</div>' + TRK_ITEMS.map(it=>
-    `<a href="#" class="${view===it.v?'on':''}" onclick="${it.go};return false">${it.label}${it.v==='printer'&&red?`<span class="trk-badge" title="Lines due or late">${red}</span>`:''}<small>${it.sub}</small></a>`).join('');
+    `<a href="#" class="${view===it.v?'on':''}" onclick="${it.go};return false">${it.label}${it.v==='printer'&&red?`<span class="trk-badge" title="Print lines due or late">${red}</span>`:''}<small>${it.sub}</small></a>`).join('');
   el.style.display='flex';
 }
 function pjRows(){
   const out = [];
-  data.titles.filter(pjInScope).forEach(t=>{
+  data.titles.forEach(t=>{
+    // Round 117 — a title the board would skip still shows each print line that
+    // has a Xero PO (that line only; pjInScope and the late ribbon are unchanged).
+    const full = pjInScope(t);
+    if(!full && (/cancel/i.test(t.status||'') || !(xeroPoCache && xpoRowsForTitle(t, xeroPoCache.rows).length))) return;
     const j = pjOf(t);
     PJ_TERRS.forEach(k=>{
       if(j[k].skip) return;
+      if(!full && (k==='ebook' || !pjPoFor(t,k))) return;
       const pl = pjPlanFor(t,k), st = pjState(t,k);
       const later = st==='n' && pl && pjDays(pl.estBy) > 90;
       out.push({t, terr:k, pl, st, later, key:t.id+'|'+k});
@@ -6622,6 +6643,7 @@ function pjRows(){
   return out;
 }
 function renderPrinterBoard(){
+  if(pjView==='orders') return renderAllOrders();
   const main = document.getElementById('main');
   main.innerHTML = `<div class="pj-wrap">
     <div class="pj-head"><div><h1>To the Printer</h1>
@@ -6629,6 +6651,7 @@ function renderPrinterBoard(){
     <div class="pj-strip" id="pj-strip"></div>
     <div id="pj-week"></div>
     <div class="pj-toolbar">
+      ${pjViewToggleHtml()}
       <span class="lbl">Show</span>
       ${['all','uk','us','ebook'].map(f=>`<button type="button" class="pj-chip${pjFilter===f?' on':''}" onclick="pjSetFilter('${f}')">${f==='all'?'All':PJ_LABEL[f]}</button>`).join('')}
       <span id="pj-xero-meta" class="pj-xero-meta"></span>
@@ -6646,15 +6669,18 @@ function renderPrinterBoard(){
 function pjSetFilter(f){ pjFilter=f; document.querySelectorAll('.pj-chip').forEach(b=>b.classList.toggle('on', b.getAttribute('onclick')===`pjSetFilter('${f}')`)); pjRenderBoardBody(); }
 function pjToggleFold(which){ if(which==='g') pjFoldDelivered=!pjFoldDelivered; else pjFoldLater=!pjFoldLater; pjRenderBoardBody(); }
 function pjToggleRow(key){ pjOpenRow = pjOpenRow===key ? '' : key; pjRenderBoardBody(); }
+const pjPlace = s => String(s||'').replace(/\s*\(.*?\)\s*/g,''); // "Turnaround (UK)" -> "Turnaround": the line already says UK / US
 function pjStepCell(t, terr, sk, pl){
   const j = pjOf(t)[terr], s = j[sk];
   if(sk==='po' && terr!=='ebook'){
     const po = pjPoFor(t, terr), st = pjState(t, terr);
     if(po && po.pending) return `<td class="pj-step"><span class="d pj-miss">…</span><span class="s">checking Xero</span></td>`;
     if(!po) return `<td class="pj-step"><span class="d ${st==='r'?'pj-late':'pj-miss'}">No PO</span></td>`;
-    const link = po.src==='xero' && po.rows.length===1 && /^https:\/\/go\.xero\.com\//.test(po.rows[0].link) ? po.rows[0].link : '';
-    const no = link ? `<a class="xpo-link" href="${esc(link)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(po.no)} &#8599;</a>` : esc(po.no||'PO');
-    return `<td class="pj-step"><span class="d pj-ok">${no}</span><span class="s">${po.qty?'× '+esc(String(po.qty))+' · ':''}${po.d?'ordered '+pjDm(pjD(po.d))+' · ':''}${po.src==='xero'?'Xero':'typed in'}</span></td>`;
+    // Round 117 — PO, Ordered/Billed, quantity and Sent to together; the order date shows once, under "Order by".
+    const lines = po.src==='xero'
+      ? po.rows.map(r=>`<span class="pj-poline"><span class="d pj-ok">${xpoPoHtml(r)}</span><span class="s">× ${r.qty.toLocaleString('en-GB')}${r.sentTo?' &#8594; '+esc(pjPlace(r.sentTo)):''}</span></span>`).join('')
+      : `<span class="pj-poline"><span class="d pj-ok">${esc(po.no||'PO')}<span class="xpo-tag xpo-tag-typed">Typed in</span></span>${po.qty?`<span class="s">× ${esc(String(po.qty))}</span>`:''}</span>`;
+    return `<td class="pj-step" onclick="if(event.target.closest('a'))event.stopPropagation()">${lines}</td>`;
   }
   if(!pjDone(s)) return `<td class="pj-step"><span class="d pj-miss">—</span>${s.note?`<span class="s">${esc(s.note)}</span>`:''}</td>`;
   const approx = sk==='deliv' && j.deliv.approx ? '~' : '';
@@ -6670,6 +6696,9 @@ function pjRowHtml(r){
     if(!isE && po && !po.pending) orderBy = `<span class="d">${po.d?'Ordered '+pjDm(pjD(po.d)):'Ordered'}</span><span class="s">was due ${pjDm(pl.poBy)}</span>`;
     else if(isE && st!=='r') orderBy = `<span class="d">${pjDm(pl.poBy)}</span><span class="s">files out by · live by ${pjDm(pl.wh)}</span>`;
     else orderBy = `<span class="d ${st==='r'?(n<0?'pj-late':'pj-due'):''}">${pjDm(pl.poBy)}</span><span class="s">${n<0?(-n)+' days late':'in '+n+' days'}${isE?' · files out by':' · est. by '+pjDm(pl.estBy)}${pl.xmas?' · incl. Xmas':''}</span>`;
+  } else if(!isE){
+    const po = pjPoFor(t, terr); // Round 117 — ordered but no street date
+    if(po && !po.pending && po.d) orderBy = `<span class="d">Ordered ${pjDm(pjD(po.d))}</span><span class="s">no street date</span>`;
   }
   const steps = PJ_STEPS[isE?'ebook':'print'].map(([sk])=>pjStepCell(t, terr, sk, pl)).join('');
   const prn = isE ? (j.by||'Conversion') : (j.printer||'—');
@@ -6723,13 +6752,12 @@ function pjSet(titleId, terr, step, field, value){
 function pjRenderBoardBody(){
   const body = document.getElementById('pj-rows'); if(!body) return;
   const all = pjRows();
-  const counts = {r:0,n:0,a:0,g:0}; all.forEach(r=>counts[r.st]++);
   const list = all.filter(r=>pjFilter==='all'||r.terr===pjFilter);
-  document.getElementById('pj-strip').innerHTML =
-    `<div class="pj-stat pj-r"><b>${counts.r}</b><span>Not ordered, due or late</span></div>`+
-    `<div class="pj-stat pj-n"><b>${counts.n}</b><span>Not yet due</span></div>`+
-    `<div class="pj-stat pj-a"><b>${counts.a}</b><span>Ordered, awaiting delivery</span></div>`+
-    `<div class="pj-stat pj-g"><b>${counts.g}</b><span>Delivered / live</span></div>`;
+  // Round 117 — print lines are the big number; eBooks counted underneath.
+  const count = (st, eb) => all.filter(r=>r.st===st && (r.terr==='ebook')===eb).length;
+  const box = (st, label, elabel) => `<div class="pj-stat pj-${st}"><b>${count(st,false)}</b><span>${label}</span><em>eBooks: ${count(st,true)} ${elabel}</em></div>`;
+  document.getElementById('pj-strip').innerHTML = box('r','Print: not ordered, due or late','files not sent') + box('n','Print: not yet due','not yet due')
+    + box('a','Print: ordered, awaiting delivery','converting') + box('g','Print: delivered','live');
   // "This week": print lines with no PO whose estimates are due within 7 days
   // or already late; eBook lines red with files due within 7 days.
   const wk = all.filter(r=>r.pl && r.st==='r' && (r.terr==='ebook' ? pjDays(r.pl.poBy)<=7 : pjDays(r.pl.estBy)<=7)).map(r=>{
@@ -6774,6 +6802,70 @@ function pjRenderLeads(){
   </tbody></table>
   <p class="pj-lt-note">Stock at the warehouse by street −${inp('whBuffer')} days. If the print run overlaps the Christmas shutdown (21-12 to 04-01), add ${inp('xmasDays')} days.
   ${printLeadsFromSheet?'Changes save to the PrintSettings tab and apply for everyone.':'<b>Using built-in defaults: the PrintSettings tab could not be read, so changes here last for this visit only.</b>'}</p>`;
+}
+
+// ── All orders (Round 117) ──
+// The old Order Tracker's five columns, inside To the Printer: every Xero PO
+// line, plus orders typed on a title (before PO-0014), under BPH title names.
+function pjOrderRows(){
+  const xero = xeroPoCache ? xeroPoCache.rows : [];
+  const out = xero.map(r=>{ const t=xpoTitleForRow(r);
+    return {date:r.date, title:t?t.title:r.title, id:t?t.id:'', qty:r.qty, printer:r.printer, sent:r.sentTo, po:r.po, poHtml:xpoPoHtml(r)}; });
+  data.titles.forEach(t=>['uk','us'].forEach(k=>{
+    const j = pjOf(t)[k], p = j.po;
+    if(!(p.no || p.d)) return;
+    const mine = xpoRowsForTitle(t, xero);
+    // Typed entry already covered by Xero: same PO number, or an unnumbered date on a line Xero has.
+    if(p.no ? mine.some(r=>r.po.toLowerCase()===p.no.trim().toLowerCase()) : mine.some(r=>pjRowTerr(r)===k)) return;
+    out.push({date:p.d, title:t.title, id:t.id, qty:parseInt(String(p.qty).replace(/\D/g,''),10)||0, printer:j.printer, sent:'', po:p.no||('typed|'+t.id+'|'+k), typed:true,
+      poHtml:`<span class="pj-typed">${esc(p.no||'PO')}</span><span class="xpo-tag xpo-tag-typed">Typed in</span>`});
+  }));
+  return out.sort((a,b)=>(b.date||'').localeCompare(a.date||'') || (b.po||'').localeCompare(a.po||'') || a.title.localeCompare(b.title));
+}
+function renderAllOrders(){
+  const sheet = CFG.PO_INVOICE_TRACKER_SHEET_ID
+    ? `<a href="https://docs.google.com/spreadsheets/d/${esc(CFG.PO_INVOICE_TRACKER_SHEET_ID)}/edit" target="_blank" rel="noopener">old PO &amp; Invoice Tracker &#8599;</a>`
+    : 'old PO &amp; Invoice Tracker';
+  document.getElementById('main').innerHTML = `<div class="pj-wrap pj-all">
+    <div class="pj-head"><div><h1>To the Printer</h1><div class="pj-sub">Every print order, newest first. Click a PO number for prices and bills in Xero.</div></div></div>
+    <div class="pj-toolbar">${pjViewToggleHtml()}
+      <div class="xot-picker"><label for="xot-pick">Title</label>
+        <input id="xot-pick" list="xot-titles" placeholder="All titles — type to pick a book" autocomplete="off" value="${esc(otGetPick())}" oninput="pjAllApply()">
+        <datalist id="xot-titles"></datalist>
+        <button type="button" onclick="pjAllClear()">All titles</button></div>
+      <span class="pj-xero-meta" id="pj-xero-meta">Checking Xero…</span></div>
+    <div class="xot-wrap"><div class="xot-card">
+        <div class="xot-row xot-th"><span>Date</span><span>Title</span><span class="qty">Qty</span><span>Printer</span><span>Sent to</span></div>
+        <div id="xot-rows"><div class="xot-none">Loading orders from Xero…</div></div>
+        <div class="xot-foot"><span id="xot-foot-l"></span><span class="muted" id="xot-foot-r"></span></div></div>
+      <div class="xot-meta"><span></span><span class="xpo-start">From Xero: ${XPO_FIRST_PO} on. Earlier orders typed in on a title show here too. Anything else: ${sheet}</span></div></div></div>`;
+  const here = () => view==='printer' && pjView==='orders' && document.getElementById('xot-rows');
+  loadXeroPoCache().then(cache=>{
+    if(!here()) return; // navigated away while loading
+    document.getElementById('xot-titles').innerHTML = [...new Set(pjOrderRows().map(r=>r.title))].sort((a,b)=>a.localeCompare(b)).map(n=>`<option value="${esc(n)}">`).join('');
+    document.getElementById('pj-xero-meta').innerHTML = xpoSyncHtml(cache.lastSync);
+    pjAllApply(); trkRenderSide(true);
+  }).catch(e=>{
+    if(!here()) return;
+    document.getElementById('xot-rows').innerHTML = `<div class="xot-none">Could not load orders from the BPH Xero Cache: ${esc(e.message)} <button class="btn btn-sm" onclick="xeroPoCache=null;renderPrinterBoard()">Retry</button></div>`;
+    document.getElementById('pj-xero-meta').textContent = '';
+    if(isAuthFailure(e)) showReconnect('Order lookup failed: signed out / token expired. Click Reconnect, then use Retry.', true);
+    console.error(e);
+  });
+}
+function pjAllClear(){ const i=document.getElementById('xot-pick'); if(i) i.value=''; pjAllApply(); }
+function pjAllApply(){
+  const el=document.getElementById('xot-rows'), inp=document.getElementById('xot-pick'); if(!el || !inp || !xeroPoCache) return;
+  const all = pjOrderRows(), v = inp.value.trim(), known = all.some(r=>r.title===v), pick = known ? v : '';
+  if(known || !v) otSetPick(pick); // filter only on a complete title; remembered on this device
+  const shown = all.filter(r=>!pick || r.title===pick);
+  el.innerHTML = shown.length ? shown.map(r=>{
+    const title = r.id ? `<a class="xot-title-link" href="#" onclick="gotoDetail('${esc(r.id)}');return false" title="Open this title in BPH">${esc(r.title)}</a>` : esc(r.title);
+    return `<div class="xot-row"><span class="date">${esc(pjD(r.date)?pjDm(pjD(r.date)):(r.date||'—'))}</span><span class="title">${title}<span class="pono">${r.poHtml}</span></span><span class="qty">${r.qty.toLocaleString('en-GB')}</span><span class="route"><span class="printer">${esc(r.printer||'—')}</span><span class="sent"><span class="arr"> &#8594; </span>${esc(r.sent||'—')}</span></span></div>`;
+  }).join('') : '<div class="xot-none">No orders yet.</div>';
+  const q = shown.reduce((s,r)=>s+r.qty,0), pos = new Set(shown.map(r=>r.po)).size, typed = shown.filter(r=>r.typed).length;
+  document.getElementById('xot-foot-l').textContent = (pick?'Printed to date: ':'Copies ordered: ')+q.toLocaleString('en-GB');
+  document.getElementById('xot-foot-r').textContent = shown.length+(shown.length===1?' order line':' order lines')+' · '+pos+(pos===1?' PO':' POs')+(typed?' · '+typed+' typed in':'');
 }
 
 // ── Title page: banner + UK / US / eBook lines ──
@@ -8867,12 +8959,14 @@ function reportNotesCell(notes){
   if(!notes || !notes.length) return '<span class="rpt-dash">—</span>';
   return notes.map(n => `<div class="rpt-note-line">${esc(n)}</div>`).join('');
 }
+// Round 117 — a passed print deadline reads "Print ordered" once every needed printing has a PO (Street Date unaffected).
+function reportPrintOrdered(r){ return !r.lateStageOverride && r.printDays!==null && r.printDays<0 && pjPrintOrdered(getTitle(r.id)); }
 function reportRowHtml(r){
   const overrideLabel = r.lateStageOverride ? r.printStatusOverride : null;
   return `<tr>
       <td class="rpt-col-title"><button class="rpt-item-title" onclick="gotoDetail('${esc(r.id)}')">${esc(r.title)}</button></td>
       <td class="rpt-col-notes">${reportNotesCell(r.pipelineNotes)}</td>
-      <td class="rpt-col-date">${reportDateCell(r.printDate, r.printDays, r.printAuto, overrideLabel)}</td>
+      <td class="rpt-col-date">${reportDateCell(r.printDate, r.printDays, r.printAuto, overrideLabel || (reportPrintOrdered(r)?'Print ordered':null))}</td>
       <td class="rpt-col-date">${reportDateCell(r.streetDate, r.streetDays, false, overrideLabel)}</td>
     </tr>`;
 }
@@ -8887,7 +8981,7 @@ function reportSummaryHtml(){
   const dated = reportRows().filter(r => (r.streetDate || r.printDate) && !r.lateStageOverride);
   let overdue = 0, soon = 0;
   dated.forEach(r => {
-    const days = [r.printDays, r.streetDays].filter(d => d !== null);
+    const days = [reportPrintOrdered(r) ? null : r.printDays, r.streetDays].filter(d => d !== null);
     if(days.some(d => d < 0)) overdue++;
     else if(days.some(d => d >= 0 && d <= 30)) soon++;
   });
@@ -9321,7 +9415,7 @@ function reportExportLine(r){
   // manual status overrides the raw days-vs-today (OVERDUE)/(soon) tag here
   // too, so Copy/Export never disagrees with what the on-screen table shows.
   const statusTag = r.lateStageOverride ? ` (${r.printStatusOverride.toUpperCase()})` : '';
-  lines.push('  Print Deadline: ' + (r.printDate ? `${formatDate(r.printDate)}${r.lateStageOverride?statusTag:(r.printDays<0?' (OVERDUE)':r.printDays<=30?' (soon)':'')}${r.printAuto?' (auto-calc)':''}` : '—'));
+  lines.push('  Print Deadline: ' + (r.printDate ? `${formatDate(r.printDate)}${r.lateStageOverride?statusTag:(reportPrintOrdered(r)?' (PRINT ORDERED)':r.printDays<0?' (OVERDUE)':r.printDays<=30?' (soon)':'')}${r.printAuto?' (auto-calc)':''}` : '—'));
   lines.push('  Street Date: ' + (r.streetDate ? `${formatDate(r.streetDate)}${r.lateStageOverride?statusTag:(r.streetDays<0?' (OVERDUE)':r.streetDays<=30?' (soon)':'')}` : '—'));
   lines.push('');
   return lines;
