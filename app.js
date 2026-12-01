@@ -808,9 +808,9 @@ async function sheetsGet(spreadsheetId, range){
     return j.values || [];
   });
 }
-async function sheetsPut(spreadsheetId, range, rowValues){
+async function sheetsPut(spreadsheetId, range, rowValues, echo){
   return withAuthRetry(async ()=>{
-    const url = SHEETS_API+spreadsheetId+'/values/'+encodeURIComponent(range)+'?valueInputOption=USER_ENTERED';
+    const url = SHEETS_API+spreadsheetId+'/values/'+encodeURIComponent(range)+'?valueInputOption=USER_ENTERED'+(echo?'&includeValuesInResponse=true':'');
     const resp = await fetch(url, { method:'PUT', headers: Object.assign({'Content-Type':'application/json'}, await authHeaders()), body: JSON.stringify({ values:[rowValues] }) });
     if(resp.status===401) throw new AuthExpiredError('Sheets PUT 401 on '+range);
     if(!resp.ok){
@@ -820,10 +820,10 @@ async function sheetsPut(spreadsheetId, range, rowValues){
     return resp.json();
   });
 }
-async function sheetsAppend(spreadsheetId, sheetName, rowValues){
+async function sheetsAppend(spreadsheetId, sheetName, rowValues, echo){
   return withAuthRetry(async ()=>{
     const range = sheetName+'!A1';
-    const url = SHEETS_API+spreadsheetId+'/values/'+encodeURIComponent(range)+':append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS';
+    const url = SHEETS_API+spreadsheetId+'/values/'+encodeURIComponent(range)+':append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS'+(echo?'&includeValuesInResponse=true':'');
     const resp = await fetch(url, { method:'POST', headers: Object.assign({'Content-Type':'application/json'}, await authHeaders()), body: JSON.stringify({ values:[rowValues] }) });
     if(resp.status===401) throw new AuthExpiredError('Sheets APPEND 401 on '+sheetName);
     if(!resp.ok){
@@ -831,6 +831,7 @@ async function sheetsAppend(spreadsheetId, sheetName, rowValues){
       throw new Error('Sheets APPEND '+resp.status+' on '+sheetName+': '+body.slice(0,300));
     }
     const j = await resp.json();
+    if(echo) echo.values = (((j.updates||{}).updatedData||{}).values||[])[0] || null;
     // updatedRange looks like "Titles!A17:AN17" — pull the row number out.
     const m = /![A-Z]+(\d+):/.exec((j.updates||{}).updatedRange||'');
     return m ? parseInt(m[1],10) : null;
@@ -1549,7 +1550,7 @@ function doSignIn(){
         // Round 84 — already loaded (this is a re-sign-in after a failed reconnect): keep what's
         // in memory and retry the unsaved edits, as the banner promises. Reloading would drop them.
         if(data.titles.length || data.blocks.length){
-          document.getElementById('reconnect-banner').classList.add('hidden');
+          reconnectHide();
           await retryPendingSaves();
         } else {
           await loadAllData();
@@ -1579,57 +1580,66 @@ function bphErrText(){ const p=n=>String(n).padStart(2,'0');
   const l=bphErrLog().slice(-8).map(x=>{ const d=new Date(x.at); return (isNaN(d)?x.at:p(d.getDate())+'-'+p(d.getMonth()+1)+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds()))+'  '+x.m; });
   return 'BPH error log (r92, '+navigator.userAgent.replace(/^.*(Chrome\/[\d.]+).*$/,'$1')+')\n'+(l.length?l.join('\n'):'(no errors logged)'); }
 function bphCopyErrors(btn){ ctCopyText(bphErrText(),btn,'Error text copied: paste it to Thomas'); }
+async function fetchCoreRows(){
+  // Round 91: read through AZ (printJobs_json); AS:AY are read but ignored.
+  const titleRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'Titles!A2:'+PJ_COL+'2000');
+  const isbnRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'ISBNs!A2:F2000');
+  // Round 4 — Blocks tab (block_id/block_name/sortOrder/notes).
+  const blockRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'Blocks!A2:D200');
+  // Round 72 — BIC / BISAC / Thema code lists (Codes tab) and Round 91 lead times.
+  // Both optional: if a tab can't be read the titles still load.
+  let codeRows = null, leadRows = null;
+  try{ codeRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'Codes!A2:E2000'); }catch(e){ console.warn('Codes tab not loaded:', e && e.message); }
+  try{ leadRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'PrintSettings!A2:B60'); }catch(e){ console.warn('PrintSettings tab not loaded, using defaults:', e && e.message); }
+  return {titleRows, isbnRows, blockRows, codeRows, leadRows};
+}
+function applyCoreRows(raw){
+  const {titleRows, isbnRows, blockRows, codeRows, leadRows} = raw;
+  bphKeepUnsavedBeforeReplace(); // Round 118 — nothing typed and unsaved is dropped silently
+  data.titles = titleRows
+    .map((r,i) => ({r, n:i+2}))
+    .filter(x => x.r[0] && x.r[0] !== 'EXAMPLE-DELETE-ME')
+    .map(x => titleFromRow(x.r, x.n));
+  // Round 10, item 2 — Street Date is a calendar fact, not a user action,
+  // so there's no click/onchange handler to hook it onto the way item 1
+  // hooks into cycleStage(). Instead it's re-checked here, once per load
+  // (covers the normal "David opens the app" case) — any title whose
+  // Street Date has passed since it was last opened gets corrected and
+  // saved back immediately, same non-override rule as everywhere else
+  // (applyStatusAutoRules() no-ops instantly on any title David has
+  // manually set Status on).
+  data.titles.forEach(t=>{ if(applyStatusAutoRules(t)) saveTitle(t.id); });
+  data.isbns = isbnRows.map((r,i) => { const o = isbnRowToObj(r); o._row = i+2; bphHide(o,'_base',r.slice()); return o; });
+  data.blocks = blockRows.map((r,i)=>({r, n:i+2})).filter(x=>x.r[0]).map(({r,n})=>({
+    block_id: r[0]||'', block_name: r[1]||r[0]||'',
+    sortOrder: (r[2]!==undefined && r[2]!=='') ? Number(r[2]) : 999,
+    notes: r[3]||'',
+    // 2026-08-20 round, item 4 — real Sheets-row delete for an empty block
+    // (see "MANAGE RELEASE BLOCKS" section below) needs the 1-indexed sheet row.
+    _row: n
+  }));
+  data.codes = codeRows ? codeRowsToObjs(codeRows) : [];
+  applyPrintRows(leadRows);
+  bphRawRest = JSON.stringify([blockRows, codeRows, leadRows]);
+}
+// The Xero PO cache answers after the titles; redraw the views that depend on it.
+function bphXeroRedraw(){
+  // Round 91 — the card ribbon needs PO numbers from the Xero cache. Until it
+  // answers, no ribbon fires (never a false alarm); then the current view
+  // redraws once with the real state.
+  // Round 117 — "Print ordered" also needs the cache, so the title page's status
+  // spots and the Progress Report redraw too.
+  loadXeroPoCache().then(()=>{ if(view==='titles') renderTitles(); else if(view==='detail' && selectedId){ pjFillDetail(selectedId); updateDaysDisplay(selectedId); updateSectionHeaders(selectedId); } else if(view==='report') renderReport(); trkRenderSide(TRK_VIEWS.includes(view)); }).catch(e=>console.warn('Xero cache not loaded for ribbons:', e && e.message));
+}
 async function loadAllData(){
   setSyncStatus('saving'); // reused as "loading" visual — amber pulsing dot
   try{
-    // Round 91: read through AZ (printJobs_json); AS:AY are read but ignored.
-    const titleRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'Titles!A2:'+PJ_COL+'2000');
-    const isbnRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'ISBNs!A2:F2000');
-    // Round 4 — Blocks tab (block_id/block_name/sortOrder/notes), loaded
-    // once here alongside titles/isbns and read synchronously off
-    // data.blocks from then on by getReleaseBlocks()/populateBlockFilter().
-    const blockRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'Blocks!A2:D200');
-    data.titles = titleRows
-      .filter(r => r[0] && r[0] !== 'EXAMPLE-DELETE-ME')
-      .map((r,i) => { const t = rowToTitle(r); t._row = findRowIndex(titleRows, r) + 2; if(r[PJ_COL_INDEX]) t._pjSaved = JSON.stringify(t.printJobs); return t; });
-    // Round 10, item 2 — Street Date is a calendar fact, not a user action,
-    // so there's no click/onchange handler to hook it onto the way item 1
-    // hooks into cycleStage(). Instead it's re-checked here, once per load
-    // (covers the normal "David opens the app" case) — any title whose
-    // Street Date has passed since it was last opened gets corrected and
-    // saved back immediately, same non-override rule as everywhere else
-    // (applyStatusAutoRules() no-ops instantly on any title David has
-    // manually set Status on).
-    data.titles.forEach(t=>{ if(applyStatusAutoRules(t)) saveTitle(t.id); });
-    data.isbns = isbnRows.map((r,i) => { const o = isbnRowToObj(r); o._row = i+2; return o; });
-    data.blocks = blockRows.filter(r=>r[0]).map(r=>({
-      block_id: r[0]||'', block_name: r[1]||r[0]||'',
-      sortOrder: (r[2]!==undefined && r[2]!=='') ? Number(r[2]) : 999,
-      notes: r[3]||'',
-      // 2026-08-20 round, item 4 — real Sheets-row delete for an empty block
-      // (see "MANAGE RELEASE BLOCKS" section below) needs the same 1-indexed
-      // sheet row every other delete path uses (t._row on titles, same
-      // findRowIndex(...)+2 pattern as the titles map just above). Blocks
-      // never needed this before today because nothing ever deleted a block.
-      _row: findRowIndex(blockRows, r) + 2
-    }));
-    // Round 72 — BIC / BISAC / Thema code lists (Codes tab). Optional: if the
-    // tab can't be read, the dropdowns just start empty; titles still load.
-    try{
-      const codeRows = await sheetsGet(CFG.TITLES_SHEET_ID, 'Codes!A2:E2000');
-      data.codes = codeRowsToObjs(codeRows);
-    }catch(e){ data.codes = []; console.warn('Codes tab not loaded:', e && e.message); }
-    await loadPrintSettings(); // Round 91 — lead times (defaults if the tab can't be read)
+    applyCoreRows(await fetchCoreRows());
     setSyncStatus('saved');
-    document.getElementById('footer-sync-label').textContent = 'Connected — Book Production Titles';
+    bphLoadedNow(); // Round 118 — "Data loaded HH:MM" in the footer
     render();
     bphApplyDeepLink(); // Round 94 — #title=…[&section=print-checks] waits for the titles
-    // Round 91 — the card ribbon needs PO numbers from the Xero cache. Until it
-    // answers, no ribbon fires (never a false alarm); then the current view
-    // redraws once with the real state.
-    // Round 117 — "Print ordered" also needs the cache, so the title page's status
-    // spots and the Progress Report redraw too.
-    loadXeroPoCache().then(()=>{ if(view==='titles') renderTitles(); else if(view==='detail' && selectedId){ pjFillDetail(selectedId); updateDaysDisplay(selectedId); updateSectionHeaders(selectedId); } else if(view==='report') renderReport(); trkRenderSide(TRK_VIEWS.includes(view)); }).catch(e=>console.warn('Xero cache not loaded for ribbons:', e && e.message));
+    bphXeroRedraw();
   }catch(e){
     setSyncStatus('error');
     if(isAuthFailure(e)){ showReconnect('Could not load data: signed out / token expired. Click Reconnect.'); console.error(e); return; }
@@ -1637,7 +1647,6 @@ async function loadAllData(){
     console.error(e);
   }
 }
-function findRowIndex(arr, item){ return arr.indexOf(item); }
 
 // `authFailure` (default true) controls whether the banner's Reconnect
 // button is shown — no point offering it for a non-auth error (e.g. a 403
@@ -1647,13 +1656,13 @@ let lastReconnect={m:'',n:0,at:0};
 function showReconnect(msg, authFailure){
   bphErrNote(msg);
   // Round 84 — the same message again within a minute says so, instead of silently re-showing.
-  const now=Date.now(), banner=document.getElementById('reconnect-banner');
-  if(msg===lastReconnect.m && now-lastReconnect.at<60000 && !banner.classList.contains('hidden')) lastReconnect.n++; else lastReconnect={m:msg,n:1,at:now};
+  const now=Date.now();
+  if(msg===lastReconnect.m && now-lastReconnect.at<60000 && reconnectOn) lastReconnect.n++; else lastReconnect={m:msg,n:1,at:now};
   lastReconnect.at=now;
   document.getElementById('reconnect-msg').textContent = msg + (lastReconnect.n>1?' (×'+lastReconnect.n+')':'');
   const btn = document.getElementById('reconnect-retry-btn');
   if(btn) btn.style.display = (authFailure===false) ? 'none' : '';
-  document.getElementById('reconnect-banner').classList.remove('hidden');
+  reconnectOn = true; bphBannerSync();
   // Round 53 (2026-09-10) — a genuine auth failure (token/session lost) is
   // the one real "not signed in" state that can surface mid-session; flip
   // the header pill to match rather than leaving it saying "Signed in"
@@ -1712,10 +1721,21 @@ function flushPendingSave(titleId){
     saveTitle(titleId);
   }
 }
-async function saveTitle(titleId){
-  if(devMode) return; // preview only, never writes — guarded here too since
+// Round 118 — saves for one title (or ISBN) run one at a time, and each one first
+// re-reads that row: if someone else changed it since BPH read it, nothing is
+// written and what was typed is kept on screen (bphBlockTitle).
+const saveChains = {};
+let bphWrites = 0; // writes in progress (a re-read on return waits for them)
+function saveTitle(titleId){
+  if(devMode) return Promise.resolve(); // preview only, never writes — guarded here too since
                        // confirmAddTitle() calls saveTitle() directly rather
                        // than via the debounced path.
+  bphWrites++;
+  const run = (saveChains[titleId]||Promise.resolve()).then(()=>saveTitleNow(titleId)).finally(()=>{ bphWrites--; });
+  saveChains[titleId] = run.catch(()=>{});
+  return run;
+}
+async function saveTitleNow(titleId){
   const t = getTitle(titleId); if(!t) return;
   // 2026-09-02 incident guard — see _hadTitleOnLoad comment in rowToTitle().
   // "Is This Real?" had its Title/Subtitle/Author silently blanked in
@@ -1739,26 +1759,40 @@ async function saveTitle(titleId){
   }
   setSyncStatus('saving');
   try{
-    const row = titleToRow(t);
     if(t._row){
-      await sheetsPut(CFG.TITLES_SHEET_ID, 'Titles!A'+t._row+':'+TITLE_RANGE_LAST_COL+t._row, row);
-    } else {
-      const assignedRow = await sheetsAppend(CFG.TITLES_SHEET_ID, 'Titles', row);
-      if(assignedRow) t._row = assignedRow;
+      const now = await locateTitleRow(t);
+      if(!now || !bphRowUnchanged(t, now)){ bphBlockTitle(t, now); return; }
     }
+    const sent = bphClone(t), row = titleToRow(t);
     // Round 91 — To the Printer data, own cell (AZ), only once it holds something.
     const pjJson = JSON.stringify(pjNormalize(t.printJobs||{}));
-    if(t._row && (t._pjSaved!==pjJson) && (pjHasData(t) || t._pjSaved)){
-      await sheetsPut(CFG.TITLES_SHEET_ID, 'Titles!'+PJ_COL+t._row, [pjJson]);
+    const wantPj = (t._pjSaved!==pjJson) && (pjHasData(t) || t._pjSaved);
+    const attempt = row.slice(); if(wantPj) attempt[PJ_COL_INDEX] = pjJson;
+    bphHide(t,'_attempt',attempt); // lets a save whose reply was lost be recognised as our own
+    if(t._row){
+      const res = await sheetsPut(CFG.TITLES_SHEET_ID, 'Titles!A'+t._row+':'+TITLE_RANGE_LAST_COL+t._row, row, true);
+      await bphAdoptCells(t, 0, TITLE_COLS.length, ((res&&res.updatedData&&res.updatedData.values)||[])[0]);
+    } else {
+      const echo = {};
+      const assignedRow = await sheetsAppend(CFG.TITLES_SHEET_ID, 'Titles', row, echo);
+      if(assignedRow){ t._row = assignedRow; bphHide(t,'_base',[]); await bphAdoptCells(t, 0, TITLE_COLS.length, echo.values); }
+    }
+    if(t._row && wantPj){
+      const res = await sheetsPut(CFG.TITLES_SHEET_ID, 'Titles!'+PJ_COL+t._row, [pjJson], true);
+      const v = ((res&&res.updatedData&&res.updatedData.values)||[])[0];
+      t._base[PJ_COL_INDEX] = v ? v[0] : pjJson;
       t._pjSaved = pjJson;
     }
-    pendingSaveTitleIds.delete(titleId);
+    bphHide(t,'_baseObj',sent);
+    if(!saveTimers[titleId]) pendingSaveTitleIds.delete(titleId);
+    bphUnsavedDrop('title:'+titleId);
     setSyncStatus('saved');
     document.getElementById('footer-last-saved').textContent = 'Saved '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
   }catch(e){
     // NOTE: titleId deliberately stays in pendingSaveTitleIds here — the
     // edit is safe in memory (t already holds it) and will be retried
     // automatically the moment reconnect succeeds (see onReconnectClick).
+    pendingSaveTitleIds.add(titleId);
     setSyncStatus('error');
     const auth = isAuthFailure(e);
     showReconnect(
@@ -1768,25 +1802,41 @@ async function saveTitle(titleId){
       auth
     );
     console.error(e);
+    // Round 118 — Google busy: try this title again by itself shortly.
+    if(/\b(429|5\d\d)\b/.test(e.message||'')) setTimeout(()=>{ if(pendingSaveTitleIds.has(titleId) && !saveTimers[titleId] && !bphUnsaved['title:'+titleId]) saveTitle(titleId); }, 20000);
   }
 }
-async function saveIsbn(rec){
-  if(devMode) return;
+const isbnChains = {};
+function saveIsbn(rec){
+  if(devMode) return Promise.resolve();
+  bphWrites++;
+  const run = (isbnChains[rec.isbn]||Promise.resolve()).then(()=>saveIsbnNow(rec)).finally(()=>{ bphWrites--; });
+  isbnChains[rec.isbn] = run.catch(()=>{});
+  return run;
+}
+async function saveIsbnNow(rec){
   try{
-    const row = isbnObjToRow(rec);
     if(rec._row){
-      await sheetsPut(CFG.TITLES_SHEET_ID, 'ISBNs!A'+rec._row+':F'+rec._row, row);
-    } else {
-      const assignedRow = await sheetsAppend(CFG.TITLES_SHEET_ID, 'ISBNs', row);
-      if(assignedRow) rec._row = assignedRow;
+      const now = await locateIsbnRow(rec);
+      if(!now || !bphIsbnUnchanged(rec, now)){ bphBlockIsbn(rec, now); return; }
     }
+    const row = isbnObjToRow(rec);
+    bphHide(rec,'_attempt',row.slice());
+    if(rec._row){
+      const res = await sheetsPut(CFG.TITLES_SHEET_ID, 'ISBNs!A'+rec._row+':F'+rec._row, row, true);
+      bphHide(rec,'_base',((res&&res.updatedData&&res.updatedData.values)||[])[0]||row);
+    } else {
+      const echo = {};
+      const assignedRow = await sheetsAppend(CFG.TITLES_SHEET_ID, 'ISBNs', row, echo);
+      if(assignedRow){ rec._row = assignedRow; bphHide(rec,'_base',echo.values||row); }
+    }
+    bphUnsavedDrop('isbn:'+rec.isbn);
   }catch(e){
     const auth = isAuthFailure(e);
     showReconnect(auth ? 'ISBN save failed: signed out / token expired. Click Reconnect and try again.' : 'ISBN save failed: '+e.message, auth);
     console.error(e);
   }
 }
-
 // 2026-08-11 (Marcus Webb) — the reconnect banner's "Reconnect" button.
 // Tries a silent reconnect first (no popup, works as long as David's
 // underlying Google browser session is still alive — the common case);
@@ -1800,7 +1850,7 @@ function onReconnectClick(){
   window.BookHubAuth.reconnect(
     async () => {
       if(btn){ btn.disabled = false; btn.textContent = 'Reconnect'; }
-      document.getElementById('reconnect-banner').classList.add('hidden');
+      reconnectHide();
       setWhoami(true);
       if(!data.titles.length && !data.blocks.length){
         await loadAllData(); // initial load itself failed — retry it now we're reconnected
@@ -1839,6 +1889,277 @@ window.addEventListener('beforeunload', function(e){
     e.returnValue = '';
     return '';
   }
+});
+
+// ─── ROUND 118 (01-12-2026) — CHECK BEFORE SAVE + "DATA LOADED" ───
+// Why: BPH reads the Sheet when it loads; a save rewrites the whole title row.
+// A tab open since the morning could put old values back over newer ones.
+// Each title / ISBN object keeps (hidden, never saved) the Sheet row as read
+// (_base) and the object as it then was (_baseObj, to list what was typed).
+function bphHide(o,k,v){ Object.defineProperty(o,k,{value:v,writable:true,configurable:true,enumerable:false}); }
+function bphClone(o){ return JSON.parse(JSON.stringify(o)); }
+function colLetter(i){ let s=''; for(i=i+1;i>0;i=Math.floor((i-1)/26)) s=String.fromCharCode(65+(i-1)%26)+s; return s; }
+function titleFromRow(r, rowNo){
+  const t = rowToTitle(r); t._row = rowNo;
+  if(r[PJ_COL_INDEX]) t._pjSaved = JSON.stringify(t.printJobs);
+  bphHide(t,'_base',r.slice()); bphHide(t,'_baseObj',bphClone(t));
+  return t;
+}
+async function bphCheckRead(range){
+  try{ return await sheetsGet(CFG.TITLES_SHEET_ID, range); }
+  catch(e){ if(!/^Sheets GET (429|5\d\d)\b/.test(e.message||'')) throw e; await new Promise(r=>setTimeout(r,4000)); return sheetsGet(CFG.TITLES_SHEET_ID, range); }
+}
+// The title's row as it is now; follows it if rows have moved. null = gone from the Sheet.
+async function locateTitleRow(t){
+  const read = async n => (await bphCheckRead('Titles!A'+n+':'+PJ_COL+n))[0] || [];
+  let row = await read(t._row);
+  if(String(row[0]||'')===t.id) return row;
+  const ids = await bphCheckRead('Titles!A2:A2000'), i = ids.findIndex(r=>r[0]===t.id);
+  if(i<0) return null;
+  t._row = i+2; return read(t._row);
+}
+async function locateIsbnRow(rec){
+  const read = async n => (await bphCheckRead('ISBNs!A'+n+':F'+n))[0] || [];
+  let row = await read(rec._row);
+  if(String(row[0]||'')===rec.isbn) return row;
+  const ids = await bphCheckRead('ISBNs!A2:A2000'), i = ids.findIndex(r=>r[0]===rec.isbn);
+  if(i<0) return null;
+  rec._row = i+2; return read(rec._row);
+}
+
+// ── Comparing ──
+const BPH_COLS = [...TITLE_COLS.keys(), PJ_COL_INDEX]; // the only cells BPH writes
+const BPH_COL_LABEL = {title:'Title', subtitle:'Subtitle', author:'Author', authorLiaison:'Author liaison', imprint:'Imprint', status:'Status', streetDate:'Street date', softDate:'Soft date', printDate:'Print date', pages:'Pages', trim:'Trim size', keywords:'Keywords', blockId:'Release block',
+  price_json:'Price', production_json:'Pipeline', publicity_json:'Publicity', editorial_json:'Content', authorInfo_json:'Author info', productionNotes_json:'Notes and dates', printerContacts_json:'Printer contacts', filesLinks_json:'Links', quickNotes_json:'Quick Note', promoCalendar_json:'Promo calendar'};
+const BPH_PLAIN_IGNORE = new Set(['lastUpdated']);          // a time stamp alone is not a change
+const BPH_MINE_IGNORE = new Set(['lastUpdated','contract','poTrackerIsbnKey']); // filled in by BPH itself
+function bphJsonDiff(a,b,path,out,skipOrig){
+  if(JSON.stringify(a)===JSON.stringify(b)) return;
+  const isO = v => !!v && typeof v==='object' && !Array.isArray(v);
+  if(Array.isArray(a) || Array.isArray(b)){
+    const A = Array.isArray(a)?a:[], B = Array.isArray(b)?b:[];
+    const keyOf = x => isO(x) ? (x.stage||x.item||x.id||x.title||x.name||null) : null;
+    if(A.concat(B).every(x=>keyOf(x)!==null)){
+      const ka = new Map(A.map(x=>[keyOf(x),x])), kb = new Map(B.map(x=>[keyOf(x),x]));
+      new Set([...ka.keys(),...kb.keys()]).forEach(k=>{
+        const x = kb.get(k)||ka.get(k), name = x.id===k ? String(x.text||x.name||x.title||'entry').slice(0,40) : k;
+        if(!kb.has(k)) out.push([path.concat(name),'(removed)']); else bphJsonDiff(ka.get(k)||{}, kb.get(k), path.concat(name), out, skipOrig);
+      });
+      return;
+    }
+    out.push([path,b]); return;
+  }
+  if((isO(a)||a===undefined) && (isO(b)||b===undefined)){
+    new Set([...Object.keys(a||{}), ...Object.keys(b||{})]).forEach(k=>{
+      if((skipOrig && k==='_orig') || k==='id' || k==='ts') return;
+      bphJsonDiff((a||{})[k], (b||{})[k], path.concat(k), out, skipOrig);
+    });
+    return;
+  }
+  if((a===undefined||a==='') && (b===undefined||b==='')) return;
+  out.push([path,b]);
+}
+function bphRowChanges(a, b, mine){
+  const out = [], skip = mine ? BPH_MINE_IGNORE : BPH_PLAIN_IGNORE;
+  BPH_COLS.forEach(i=>{
+    const x = String((a||[])[i]??''), y = String((b||[])[i]??''); if(x===y) return;
+    const col = i===PJ_COL_INDEX ? 'printJobs_json' : TITLE_COLS[i]; if(skip.has(col)) return;
+    const label = i===PJ_COL_INDEX ? 'To the Printer' : (BPH_COL_LABEL[col]||col);
+    if(/_json$/.test(col)) bphJsonDiff(safeJson(x,undefined), safeJson(y,undefined), [label], out, !!mine);
+    else out.push([[label], y]);
+  });
+  return out;
+}
+function bphRowUnchanged(t, now){
+  if(!t._base) return false;
+  if(!bphRowChanges(t._base, now).length) return true;
+  // Our own earlier save whose reply never arrived: every differing cell is what we sent.
+  const sent = t._attempt;
+  return !!sent && BPH_COLS.every(i=>{ const n=String(now[i]??''); return n===String(t._base[i]??'') || n===String(sent[i]??''); });
+}
+// After a write, the Sheet's own copy of what it stored becomes the new baseline.
+async function bphAdoptCells(t, from, count, values){
+  let v = values;
+  if(!v) v = ((await bphCheckRead('Titles!A'+t._row+':'+PJ_COL+t._row))[0]||[]).slice(from, from+count);
+  if(!t._base) bphHide(t,'_base',[]);
+  for(let i=0;i<count;i++) t._base[from+i] = v[i]??'';
+}
+function bphFullRow(t){ const r = titleToRow(t); r[PJ_COL_INDEX] = JSON.stringify(pjNormalize(t.printJobs||{})); return r; }
+function bphText(v){
+  if(v===undefined || v===null || v==='') return '(blank)';
+  if(typeof v!=='string') return typeof v==='object' ? JSON.stringify(v) : String(v);
+  if(!/<[a-z\/][^>]*>/i.test(v)) return v;
+  const d = new DOMParser().parseFromString(v.replace(/<\/(p|li|div|h\d)>|<br\s*\/?>/gi,'$&\n'),'text/html');
+  return d.body.textContent.trim();
+}
+// What was typed in this tab and is not in the Sheet, one line per field.
+function bphMyChanges(t){
+  const was = t._baseObj ? bphFullRow(bphClone(t._baseObj)) : [];
+  return bphRowChanges(was, bphFullRow(bphClone(t)), true).map(([p,v])=>p.join(' > ')+': '+bphText(v));
+}
+
+// ── "Not saved" entries: kept on screen, and in this browser, until Done ──
+const BPH_UNSAVED_KEY = 'bph-unsaved-entries';
+let bphUnsaved = {}, bphUnsavedHidden = false, reconnectOn = false;
+try{ bphUnsaved = JSON.parse(localStorage.getItem(BPH_UNSAVED_KEY)||'{}') || {}; }catch(e){ bphUnsaved = {}; }
+function bphUnsavedPersist(){ try{ localStorage.setItem(BPH_UNSAVED_KEY, JSON.stringify(bphUnsaved)); }catch(e){} }
+// An entry from before a reload is no longer "live": file it so a new one can't replace it.
+function bphUnsavedArchive(key){ const e = bphUnsaved[key]; if(!e || e.reloaded) return; delete bphUnsaved[key]; e.reloaded = true; bphUnsaved[key+'#'+Date.now()] = e; }
+Object.keys(bphUnsaved).forEach(bphUnsavedArchive); bphUnsavedPersist();
+function bphUnsavedSet(key, entry){ bphUnsaved[key] = entry; bphUnsavedHidden = false; bphUnsavedPersist(); bphBannerSync(); bphFooter(); }
+function bphUnsavedDrop(key){ if(!bphUnsaved[key]) return; delete bphUnsaved[key]; bphUnsavedPersist(); bphBannerSync(); bphFooter(); }
+function bphBlockTitle(t, now){
+  pendingSaveTitleIds.add(t.id); setSyncStatus('error');
+  const where = now ? [...new Set(bphRowChanges(t._base, now).map(([p])=>p.slice(0,2).join(' > ')))] : [];
+  bphUnsavedSet('title:'+t.id, {kind:'title', id:t.id, name:t.title||t.id, since:bphStamp(dataLoadedAt), gone:!now, where, mine:bphMyChanges(t), reloaded:false});
+}
+function bphIsbnUnchanged(rec, now){
+  const same = (a,b) => !!a && !!b && JSON.stringify(isbnRowToObj(a))===JSON.stringify(isbnRowToObj(b));
+  return same(rec._base, now) || same(rec._attempt, now);
+}
+function bphIsbnLines(rec){ return ['ISBN: '+rec.isbn, 'Format: '+bphText(rec.format), 'Assigned to: '+bphText(rec.assignedToTitleName), 'Nielsen notified: '+(rec.nielsenNotified?'Yes':'No'), 'Archived: '+(rec.legacyArchived?'Yes':'No')]; }
+function bphBlockIsbn(rec, now){
+  setSyncStatus('error');
+  const there = now ? isbnRowToObj(now) : null;
+  bphUnsavedSet('isbn:'+rec.isbn, {kind:'isbn', id:rec.isbn, name:'ISBN '+rec.isbn, since:bphStamp(dataLoadedAt), gone:!now,
+    where: there ? ['now assigned to: '+(there.assignedToTitleName||'nobody')] : [], mine:bphIsbnLines(rec).concat(rec.assignedToTitleName?'(Check the ISBN box on "'+rec.assignedToTitleName+'" too.)':[]), reloaded:false});
+}
+// A full re-read is about to replace the objects in memory: keep anything unsaved.
+function bphKeepUnsavedBeforeReplace(){
+  [...pendingSaveTitleIds].forEach(id=>{
+    const t = getTitle(id);
+    if(t){ const mine = bphMyChanges(t); if(mine.length) bphUnsaved['title:'+id] = Object.assign({kind:'title', id, name:t.title||id, since:bphStamp(dataLoadedAt), where:[]}, bphUnsaved['title:'+id]||{}, {mine, reloaded:false}); }
+    clearTimeout(saveTimers[id]); delete saveTimers[id]; pendingSaveTitleIds.delete(id);
+  });
+  Object.keys(bphUnsaved).forEach(bphUnsavedArchive); bphUnsavedPersist(); bphBannerSync();
+}
+function bphBannerSync(){
+  const b = document.getElementById('reconnect-banner'); if(!b) return;
+  const keys = Object.keys(bphUnsaved), showBox = keys.length>0 && !bphUnsavedHidden;
+  document.getElementById('reconnect-row').style.display = reconnectOn ? '' : 'none';
+  const box = document.getElementById('conflict-box');
+  box.innerHTML = showBox ? keys.map(k=>{
+    const e = bphUnsaved[k], q = '“'+esc(e.name)+'”';
+    const head = e.reloaded ? `<b>Not saved:</b> your entry for ${q}. Redo it if still wanted.`
+      : (e.gone ? `<b>Not saved:</b> ${q} is no longer in the Sheet.` : `<b>Not saved:</b> ${q} has changed since ${esc(e.since)}. Reload it first.`);
+    const where = !e.reloaded && e.where && e.where.length ? `<div class="cf-sub">Changed elsewhere: ${esc(e.where.join(' · '))}</div>` : '';
+    const text = (e.mine||[]).join('\n') || '(nothing typed: BPH tried to update this by itself)';
+    return `<div class="cf-item"><div class="cf-head">${head}</div>${where}<div class="cf-sub">What you entered (kept here):</div>
+      <textarea class="cf-text" readonly rows="${Math.min(6,Math.max(2,text.split('\n').length))}">${esc(text)}</textarea>
+      <div class="cf-btns"><button type="button" class="btn-ghost" data-k="${esc(k)}" onclick="bphCopyEntry(this)">Copy my entry</button>${e.reloaded
+        ? `<button type="button" class="btn-ghost" data-k="${esc(k)}" onclick="bphUnsavedDrop(this.dataset.k)">Done, remove this</button>`
+        : `<button type="button" class="btn-ghost cf-main" data-k="${esc(k)}" onclick="bphReloadEntry(this)">${e.kind==='isbn'?'Reload this ISBN':'Reload this title'}</button><button type="button" class="btn-ghost" onclick="bphHideUnsaved()">Hide</button>`}</div></div>`;
+  }).join('') : '';
+  b.classList.toggle('hidden', !reconnectOn && !showBox);
+}
+function reconnectHide(){ reconnectOn = false; bphBannerSync(); }
+function bphHideUnsaved(){ bphUnsavedHidden = true; bphBannerSync(); bphFooter(); }
+function bphCopyEntry(btn){ const e = bphUnsaved[btn.dataset.k]; if(e) ctCopyText(e.name+'\n'+(e.mine||[]).join('\n'), btn, 'Your entry is copied'); }
+async function bphReloadEntry(btn){
+  const key = btn.dataset.k, e = bphUnsaved[key]; if(!e) return;
+  btn.disabled = true; btn.textContent = 'Reloading…';
+  try{
+    if(e.kind==='title'){
+      await saveChains[e.id];
+      const t = getTitle(e.id);
+      if(t){
+        const row = await locateTitleRow(t);
+        e.mine = bphMyChanges(t); // include anything typed since the warning
+        clearTimeout(saveTimers[e.id]); delete saveTimers[e.id]; pendingSaveTitleIds.delete(e.id);
+        if(row) data.titles[data.titles.indexOf(t)] = titleFromRow(row, t._row);
+        else data.titles = data.titles.filter(x=>x!==t);
+      }
+    } else {
+      const rec = data.isbns.find(r=>r.isbn===e.id);
+      if(rec){ const row = await locateIsbnRow(rec); if(row){ Object.assign(rec, isbnRowToObj(row), {_row:rec._row}); bphHide(rec,'_base',row.slice()); } else data.isbns = data.isbns.filter(x=>x!==rec); }
+    }
+    bphUnsavedArchive(key); bphUnsavedPersist(); setSyncStatus(pendingSaveTitleIds.size?'error':'saved');
+    bphRedrawKeepingPlace(); bphBannerSync(); bphFooter();
+  }catch(err){
+    btn.disabled = false; btn.textContent = 'Try reload again';
+    showReconnect('Could not reload: '+(err.message||err)+' Your entry is still below.', isAuthFailure(err));
+  }
+}
+
+// ── "Data loaded HH:MM" in the footer, and a re-read on return to the tab ──
+const BPH_MIN_GAP = 60000; // at most one re-read a minute
+let dataLoadedAt = null, bphLastReadAt = 0, bphRawRest = '', bphRefreshing = false, bphFootNote = '', bphFootKind = '';
+function bphStamp(d){
+  if(!d) return 'BPH read it';
+  const p = n => String(n).padStart(2,'0'), t = p(d.getHours())+':'+p(d.getMinutes());
+  return d.toDateString()===new Date().toDateString() ? t : p(d.getDate())+'-'+p(d.getMonth()+1)+' '+t;
+}
+function bphFooter(){
+  const el = document.getElementById('footer-sync-label'); if(!el || !dataLoadedAt) return;
+  const n = Object.values(bphUnsaved).filter(e=>!e.reloaded).length, kept = Object.keys(bphUnsaved).length;
+  let note = bphFootNote, kind = bphFootKind;
+  if(n){ note = n+(n===1?' change':' changes')+' not saved: click to see'; kind = 'act'; }
+  else if(kept && bphUnsavedHidden){ note = 'unsaved entry kept: click to see'; kind = 'act'; }
+  el.className = kind ? 'dl-'+kind : '';
+  el.innerHTML = 'Data loaded <b>'+bphStamp(dataLoadedAt)+'</b>' + (note ? ' &middot; <span>'+note+'</span>' : '');
+}
+function bphNote(note, kind){ bphFootNote = note||''; bphFootKind = kind||''; bphFooter(); }
+function bphLoadedNow(note, kind){ dataLoadedAt = new Date(); bphLastReadAt = Date.now(); bphNote(note, kind); bphBannerSync(); }
+// Typed into a box that only acts on a button press: redrawing would lose it.
+const bphTypedIn = new Set();
+document.addEventListener('input', e=>{
+  const el = e.target;
+  if(el && el.matches && el.matches('textarea,input[type=text],input:not([type]),[contenteditable]') && el.closest('#main')
+     && !['oninput','onchange','onblur','onkeyup'].some(a=>el.getAttribute(a))) bphTypedIn.add(el);
+}, true);
+// Reasons never to redraw: anything that could be lost.
+function bphHoldReason(){
+  if(pendingSaveTitleIds.size || Object.keys(saveTimers).length || bphWrites>0
+     || (typeof pqPend!=='undefined' && pqPend.size) || (typeof pdPend!=='undefined' && pdPend.size)) return 'a change is not saved yet';
+  if(document.querySelector('.modal-overlay:not(.hidden),#quick-note-panel:not(.hidden),#auth-overlay:not(.hidden)')) return 'a form is open';
+  const a = document.activeElement;
+  if(a && (a.isContentEditable || a.matches('input,textarea,select'))) return 'you are in a field';
+  for(const el of bphTypedIn){ if(!el.isConnected) bphTypedIn.delete(el); else if(String(el.value??el.textContent).trim()) return 'you have typed something not yet added'; }
+  return '';
+}
+function bphHeld(why){ bphNote('not refreshed, '+why+(why==='a form is open' ? ': click after closing it' : ': click to refresh'), 'act'); }
+function bphCoreChanged(raw){
+  const rows = raw.titleRows.filter(r=>r[0] && r[0]!=='EXAMPLE-DELETE-ME');
+  if(rows.length!==data.titles.length) return true;
+  if(rows.some((r,i)=>{ const t=data.titles[i]; return r[0]!==t.id || !t._base || bphRowChanges(t._base, r).length; })) return true;
+  if(raw.isbnRows.length!==data.isbns.length || raw.isbnRows.some((r,i)=>{ const c=data.isbns[i]; return !c._base || JSON.stringify(isbnRowToObj(r))!==JSON.stringify(isbnRowToObj(c._base)); })) return true;
+  return JSON.stringify([raw.blockRows, raw.codeRows, raw.leadRows])!==bphRawRest;
+}
+function bphRedrawKeepingPlace(){ const y = window.scrollY; poTrackerLoadedFor = {}; render(); window.scrollTo(0,y); }
+async function bphRefresh(byClick){
+  if(isPopoutReport || devMode || bphRefreshing || !dataLoadedAt) return; // the report pop-out stays manual
+  if(byClick){ // finish any waiting save first
+    Object.keys(saveTimers).forEach(flushPendingSave);
+    for(let i=0; i<50 && bphWrites>0; i++) await new Promise(r=>setTimeout(r,100));
+  }
+  if(!byClick && Date.now()-bphLastReadAt < BPH_MIN_GAP) return;
+  if(!navigator.onLine){ bphNote('offline, not refreshed','warn'); return; }
+  // No Google sign-in call without a click (r111: it can leave empty sign-in windows behind).
+  if(!window.BookHubAuth.hasTimeLeft()){
+    if(!byClick){ bphNote('sign-in expired: click to refresh','act'); return; }
+    try{ await new Promise((ok,no)=>window.BookHubAuth.reconnect(ok,no)); reconnectHide(); setWhoami(true); }
+    catch(e){ showReconnect('Not refreshed: sign-in expired. Click Reconnect.', true); return; }
+  }
+  const why = bphHoldReason(); if(why){ bphHeld(why); return; }
+  bphRefreshing = true; bphLastReadAt = Date.now(); setSyncStatus('saving'); bphNote('checking…');
+  try{
+    const raw = await fetchCoreRows();
+    const late = bphHoldReason(); // typing may have started while we were reading
+    if(late){ setSyncStatus('saved'); bphHeld(late); return; }
+    if(!bphCoreChanged(raw)){ setSyncStatus('saved'); bphLoadedNow(); return; }
+    applyCoreRows(raw); setSyncStatus('saved'); bphRedrawKeepingPlace(); bphXeroRedraw(); bphLoadedNow('page updated','ok');
+  }catch(e){ setSyncStatus('saved'); bphNote('could not refresh: click to try again','act'); console.warn('Refresh on return failed:', e && e.message); }
+  finally{ bphRefreshing = false; }
+}
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') bphRefresh(false); });
+window.addEventListener('focus', ()=>bphRefresh(false));
+window.addEventListener('online', ()=>bphRefresh(false));
+document.addEventListener('DOMContentLoaded', ()=>{
+  const el = document.getElementById('footer-sync-label');
+  if(el) el.addEventListener('click', ()=>{
+    if(Object.keys(bphUnsaved).length && el.classList.contains('dl-act') && /see$/.test(el.textContent)){ bphUnsavedHidden = false; bphBannerSync(); return; }
+    if(el.classList.contains('dl-act')) bphRefresh(true);
+  });
 });
 
 // ─── SECTION STATUS / ATTENTION ───
@@ -4402,7 +4723,15 @@ async function distCodeEditDesc(id,list,code){
   const old=c.desc; c.desc=desc; distRenderKeep();
   if(devMode) return;
   if(!c._row){ ctToast('Description changed on this screen only: reload BPH, then edit it again to save it.'); return; }
-  try{ await sheetsPut(CFG.TITLES_SHEET_ID,'Codes!C'+c._row,[desc]); ctToast('Description saved for '+c.code+'.'); }
+  try{
+    // Round 118 — check the row still holds this code and the description we read.
+    const rows = await bphCheckRead('Codes!A2:C2000');
+    const i = rows.findIndex(r=>String(r[0]||'').trim().toUpperCase()===c.list && String(r[1]||'').trim()===c.code);
+    if(i<0) throw new Error('that code is no longer in the shared list; reload BPH first');
+    const there = String(rows[i][2]||'').trim();
+    if(there!==old && there!==desc) throw new Error('it has changed elsewhere to "'+there+'"; reload BPH first. You typed: "'+desc+'"');
+    c._row = i+2;
+    await sheetsPut(CFG.TITLES_SHEET_ID,'Codes!C'+c._row,[desc]); ctToast('Description saved for '+c.code+'.'); }
   catch(e){ c.desc=old; distRenderKeep(); const auth=isAuthFailure(e); showReconnect(auth?'Description not saved: signed out / token expired. Reconnect, then try again.':'Description not saved ('+e.message+').',auth); console.error(e); }
 }
 function distRenderKeep(){ if(view==='dist') distRender(); }
@@ -6554,14 +6883,11 @@ function pjBannerText(t){
 }
 
 // ── PrintSettings tab (lead times), key/value rows ──
-async function loadPrintSettings(){
-  printLeads = Object.assign({}, PRINT_LEAD_DEFAULTS); printLeadsFromSheet = false;
-  if(devMode) return;
-  try{
-    const rows = await sheetsGet(CFG.TITLES_SHEET_ID, 'PrintSettings!A2:B60');
-    (rows||[]).forEach(r=>{ const k=String(r[0]||'').trim(), v=Number(String(r[1]||'').trim()); if(k in PRINT_LEAD_DEFAULTS && isFinite(v) && String(r[1]).trim()!=='') printLeads[k]=v; });
-    printLeadsFromSheet = true;
-  }catch(e){ console.warn('PrintSettings tab not loaded, using defaults:', e && e.message); }
+let printLeadsBase = {}; // Round 118 — lead times as read from the tab
+function parseLeadRows(rows){ const o={}; (rows||[]).forEach(r=>{ const k=String(r[0]||'').trim(), v=Number(String(r[1]||'').trim()); if(k in PRINT_LEAD_DEFAULTS && isFinite(v) && String(r[1]).trim()!=='') o[k]=v; }); return o; }
+function applyPrintRows(rows){ // rows = null when the tab could not be read
+  printLeadsBase = parseLeadRows(rows);
+  printLeads = Object.assign({}, PRINT_LEAD_DEFAULTS, printLeadsBase); printLeadsFromSheet = !!rows;
 }
 let pjSettingsTimer = null;
 function pjSetLead(k, v){
@@ -6573,7 +6899,13 @@ function pjSetLead(k, v){
   pjSettingsTimer = setTimeout(async ()=>{
     try{
       const keys = Object.keys(PRINT_LEAD_DEFAULTS); // one row per key, fixed order from A2
-      await sheetsPutRows(CFG.TITLES_SHEET_ID, 'PrintSettings!A2:B'+(keys.length+1), keys.map(x=>[x, String(printLeads[x])]));
+      // Round 118 — never write over lead times changed elsewhere since BPH read them.
+      const there = parseLeadRows(await bphCheckRead('PrintSettings!A2:B60'));
+      const moved = keys.filter(x=>there[x]!==printLeadsBase[x] && there[x]!==printLeads[x]);
+      if(moved.length){ showReconnect('Lead times not saved: '+moved.join(', ')+' changed elsewhere since BPH read them. Your numbers are still on screen: note them, then reload BPH first.', false); return; }
+      const sent = keys.map(x=>[x, String(printLeads[x])]);
+      await sheetsPutRows(CFG.TITLES_SHEET_ID, 'PrintSettings!A2:B'+(keys.length+1), sent);
+      printLeadsBase = parseLeadRows(sent);
       ctToast('Lead times saved.');
     }catch(e){ showReconnect('Lead times not saved: '+e.message, isAuthFailure(e)); }
   }, 800);
@@ -8072,7 +8404,11 @@ async function confirmDeleteTitle(){
       // this is a full deleteDimension row removal rather than a client-
       // side splice (which would just reappear on the next load/reload,
       // exactly the gap this brief called out).
-      await sheetsDeleteRow(CFG.TITLES_SHEET_ID, 'Titles', t._row);
+      // Round 118 — delete the right row, and only if nobody changed it since BPH read it.
+      await saveChains[titleId];
+      const now = await locateTitleRow(t);
+      if(now && !bphRowUnchanged(t, now)) throw new Error('this title has changed since BPH read it (reload BPH first)');
+      if(now) await sheetsDeleteRow(CFG.TITLES_SHEET_ID, 'Titles', t._row);
     }
     // t._row can legitimately be unset only if a brand-new title's initial
     // saveTitle() append (confirmAddTitle above) somehow never completed —
@@ -8158,7 +8494,14 @@ async function confirmDeleteBlock(blockId){
       // Real Sheets-side delete — see sheetsDeleteRow above (built for
       // DELETE TITLE) for why this is a full deleteDimension row removal,
       // not a client-side splice.
-      await sheetsDeleteRow(CFG.TITLES_SHEET_ID, 'Blocks', b._row);
+      // Round 118 — find the block again by its id, and check no title has since been put on it.
+      const ids = await bphCheckRead('Blocks!A2:A200'), i = ids.findIndex(r=>r[0]===blockId);
+      if(i>=0){
+        const used = await bphCheckRead('Titles!'+colLetter(TITLE_COLS.indexOf('blockId'))+'2:'+colLetter(TITLE_COLS.indexOf('blockId'))+'2000');
+        if(used.some(r=>r[0]===blockId)) throw new Error('a title has been moved onto this block since BPH read it (reload BPH first)');
+        b._row = i+2;
+        await sheetsDeleteRow(CFG.TITLES_SHEET_ID, 'Blocks', b._row);
+      }
     }
     // Re-fetch so every remaining block's cached _row is recomputed against
     // the post-delete layout, same reasoning as confirmDeleteTitle's

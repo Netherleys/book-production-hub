@@ -1807,7 +1807,25 @@ a.xot-title-link:hover{text-decoration:underline}
 .auth-dev{margin-top:18px;padding-top:16px;border-top:1px dashed var(--border)}
 .auth-dev p{font-size:.78rem;color:var(--text3);margin-bottom:8px}
 /* ── RECONNECT BANNER ── */
-#reconnect-banner{background:var(--terra-bg);border-bottom:1px solid var(--terra-border);padding:8px 20px;font-size:.85rem;color:var(--terra-border);text-align:center;display:flex;align-items:center;justify-content:center;gap:12px;position:fixed;top:var(--hh);left:0;right:0;z-index:99}
+#reconnect-banner{background:var(--terra-bg);border-bottom:1px solid var(--terra-border);padding:8px 20px;font-size:.85rem;color:var(--terra-border);text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px;position:fixed;top:var(--hh);left:0;right:0;z-index:99;max-height:calc(100vh - var(--hh) - var(--fh));overflow-y:auto}
+#reconnect-row{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap}
+/* Round 118 (01-12-2026) - check before save + "Data loaded" */
+#conflict-box{width:100%;max-width:760px;display:flex;flex-direction:column;gap:10px;text-align:left}
+#conflict-box:empty{display:none}
+.cf-item{display:flex;flex-direction:column;gap:4px}
+.cf-item + .cf-item{border-top:1px solid var(--terra-border);padding-top:8px}
+.cf-head{font-size:.95rem}
+.cf-sub{font-size:.8rem;color:var(--text)}
+.cf-text{width:100%;font:.82rem/1.4 var(--sans);color:var(--text);background:#fff;border:1px solid var(--terra-border);border-radius:var(--r4);padding:5px 8px;resize:vertical}
+.cf-btns{display:flex;gap:10px;flex-wrap:wrap}
+.cf-btns .btn-ghost{border:1px solid var(--terra-border);color:var(--terra-border)}
+.cf-btns .cf-main{background:var(--terra-border);color:#fff;font-weight:700}
+#footer-sync-label b{color:var(--text-oncream);font-weight:700}
+#footer-sync-label.dl-ok span{color:#BFE3C7;font-weight:700}
+#footer-sync-label.dl-warn span,#footer-sync-label.dl-act span{color:#ffcf7a;font-weight:700}
+#footer-sync-label.dl-act{cursor:pointer}
+#footer-sync-label.dl-act span{text-decoration:underline}
+@media (max-width:600px){#app-footer{font-size:.72rem;padding:0 10px;gap:6px}#footer-sync-label{line-height:1.25}#footer-last-saved{white-space:nowrap}}
 #reconnect-banner.hidden{display:none}
 /* ── FOOTER (dark chrome, matches header) ── */
 #app-footer{position:fixed;bottom:0;left:0;right:0;height:var(--fh);background:var(--bg-page2);border-top:1px solid rgba(241,234,217,.12);display:flex;align-items:center;padding:0 20px;gap:10px;font-size:.78rem;color:var(--text-oncream-dim);z-index:100}
@@ -2763,10 +2781,14 @@ tr.s-closed .pq-cl span{color:var(--sage-border)}
 <body>
 
 <div id="reconnect-banner" class="hidden">
-  <span id="reconnect-msg">Save failed — see console.</span>
-  <button class="btn-ghost" id="reconnect-retry-btn" onclick="onReconnectClick()">Reconnect</button>
-  <button class="btn-ghost err-copy" type="button" onclick="bphCopyErrors(this)" title="Copies the exact error text (and the last few) to paste to Thomas">Copy error</button>
-  <button class="btn-ghost" onclick="document.getElementById('reconnect-banner').classList.add('hidden')">&#10005;</button>
+  <div id="reconnect-row" style="display:none">
+    <span id="reconnect-msg">Save failed — see console.</span>
+    <button class="btn-ghost" id="reconnect-retry-btn" onclick="onReconnectClick()">Reconnect</button>
+    <button class="btn-ghost err-copy" type="button" onclick="bphCopyErrors(this)" title="Copies the exact error text (and the last few) to paste to Thomas">Copy error</button>
+    <button class="btn-ghost" onclick="reconnectHide()" title="Close">&#10005;</button>
+  </div>
+  <!-- Round 118 - "Not saved" entries (check before save) -->
+  <div id="conflict-box" role="alert"></div>
 </div>
 
 <header id="app-header">
@@ -3169,8 +3191,8 @@ tr.s-closed .pq-cl span{color:var(--sage-border)}
 
 <script src="config.js?v=r96"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="google-auth.js?v=r111"></script>
-<script src="app.js?v=r117"></script>
+<script src="google-auth.js?v=r118"></script>
+<script src="app.js?v=r118"></script>
 <script src="print-checks.js?v=r116"></script>
 <script src="final-files.js?v=r106"></script>
 <script src="product-pages.js?v=r2"></script>

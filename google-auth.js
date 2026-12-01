@@ -341,5 +341,8 @@
     tokenExpiresAt = 0;
   }
 
-  window.BookHubAuth = { signIn, signOut, isSignedIn, getAccessToken, ensureFreshToken, reconnect };
+  // Round 118 — true only if a read can run now without any sign-in call (used by the re-read on return).
+  function hasTimeLeft() { return !!accessToken && Date.now() < tokenExpiresAt - SAFE_MARGIN_MS; }
+
+  window.BookHubAuth = { signIn, signOut, isSignedIn, getAccessToken, ensureFreshToken, reconnect, hasTimeLeft };
 })();
