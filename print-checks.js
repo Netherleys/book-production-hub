@@ -916,6 +916,28 @@ function pdView(t,pd,stOv){ const st=stOv||pd.st, ids=pdIds(pd.q);
 function pdBulkRows(t,k){ return pdView(t,pdU(t.id)).filter(o=>o.route==='FIX'&&pdMark(o)!=='Leave'&&pdSt(o)===0&&!pdHold(o)&&pdMark(o)!=='Done'); }   // 24-11 David: the button counts only rows still needing a fix (Open, not marked Done, not Applied/Verified, not HOLD-BACK, not Leave)
 function pdHold(o){ return /^HOLD-BACK/.test(o.suggestion||''); }
 function pdBulkHeld(t,k){ return pdView(t,pdU(t.id)).filter(o=>o.route==='FIX'&&pdMark(o)!=='Leave'&&pdSt(o)===0&&pdHold(o)); }
+// 02-12 David YES (Export): "Export open rows (CSV)" + "Copy list". Copy-only: reads the same pdView() the list shows, writes nothing back.
+// Exports exactly the rows the Show / Route / Severity filters show, ALWAYS minus Finished rows (Done / Leave / Closed / applied), in PDF page order.
+// Find-by-ID is ignored (it overrides the filters on purpose); the export follows the filters.
+const pdByPage=(a,b)=>pdPg(a)-pdPg(b)||String(a.reg_id).localeCompare(b.reg_id);   // the one page sort, used by the list and the export
+function pdExportRows(t,pd){ return pdView(t,Object.assign({},pd,{q:''})).filter(o=>pdBucket(o)!=='fin').sort(pdByPage); }
+// The register keeps "issue. Suggest: fix" in one field (bph_proofread_import writes it so); split at the first "Suggest:".
+function pdIssueSug(o){ const s=String(o.suggestion||o.entry||'').replace(/^HOLD-BACK:\s*/,''), m=s.match(/^([\s\S]*?)\s*\bSuggest:\s*([\s\S]*)$/); return m?{issue:m[1].trim(),sug:m[2].trim()}:{issue:s.trim(),sug:''}; }
+const PD_CSV_COLS=['ID','PDF page','folio','severity','route','type','quote from the book','issue','our suggestion','SAFE/CHECK/RISKY','status','your note'];
+// Excel-safe cell: quotes doubled, wrapped when it holds , " or a line break; a leading = + - @ gets a ' so Excel cannot run it as a formula.
+function pdCsvCell(v){ let x=String(v==null?'':v); if(/^[=+\-@\t\r]/.test(x)) x="'"+x; return /[",\r\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x; }
+function pdCsvText(rows){ const line=a=>a.map(pdCsvCell).join(',');
+  return '﻿'+[line(PD_CSV_COLS)].concat(rows.map(o=>{ const x=pdIssueSug(o);
+    return line([o.reg_id,o.pdf_page,o.folio||o.proof_page||'',o.severity,o.route,o.type,o.quote,x.issue,x.sug,pdSafe(o),pdBucket(o)==='team'?'with the team':'open',o.david_note||'']); })).join('\r\n')+'\r\n'; }
+function pdExportName(t,pd){ const nm=String(t.title||'title').replace(/[\\/:*?"<>|]+/g,'').replace(/\s+/g,' ').trim().slice(0,100)||'title';
+  return nm+' - Proofread open'+(pd.sv!=='any'?' '+pd.sv:'')+(pd.rt!=='ALL'?' '+pd.rt:'')+' - '+pdIsoNow().slice(0,10)+'.csv'; }
+function pdListText(rows){ return rows.map(o=>{ const x=pdIssueSug(o), pg=String(o.pdf_page||'').trim();
+  return o.reg_id+'  ['+o.severity+' / '+o.route+']  p.'+pg+'\n  "'+String(o.quote||'')+'"\n  Issue: '+x.issue+(x.sug?'\n  Suggest: '+x.sug:''); }).join('\n\n'); }
+function pdExportCsv(tid){ const t=getTitle(tid); if(!t) return; const pd=pdU(tid), rows=pdExportRows(t,pd); if(!rows.length) return;
+  const blob=new Blob([pdCsvText(rows)],{type:'text/csv;charset=utf-8'}), url=URL.createObjectURL(blob), a=document.createElement('a');   // same download pattern as downloadWordFile (app.js)
+  a.href=url; a.download=pdExportName(t,pd); document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),4000);
+  if(typeof ctToast==='function') ctToast('Exported '+rows.length+' open row'+(rows.length===1?'':'s')+' ('+a.download+')'); }
+function pdCopyList(tid,btn){ const t=getTitle(tid); if(!t) return; const rows=pdExportRows(t,pdU(tid)); if(!rows.length) return; ctCopyText(pdListText(rows),btn,'Copied '+rows.length+' open row'+(rows.length===1?'':'s')); }
 function pdOkBox(tid,o,g){ const m=pdMark(o), a=pdSt(o);
   if(o.route==='AUTHOR') return '<div class="okn">Author query: your answer goes in the box</div>';
   if(m==='Leave') return '<div class="okn">Left: never actioned</div>';
@@ -966,7 +988,7 @@ function pdRender(t,tid){
   let body=`<div class="pdw">${pdCoverHtml(t,g,all)}${g.ok||team?`<div class="prog3" id="pd-prog">${pdProgHtml(all)}</div>`:''}`;
   if(!pdColsReady()) body+=`<div class="teamnote">The Sheet does not have the Proofread columns yet (ok_to_fix, fix_state ...). The team is adding them; ticks stay off until then.</div>`;
   if(g.ok||team){
-    const rows=pdView(t,pd).sort((a,b)=>pdPg(a)-pdPg(b)||String(a.reg_id).localeCompare(b.reg_id));
+    const rows=pdView(t,pd).sort(pdByPage);
     const ask=pd.ask?pdBulkRows(t,pd.ask):[];
     const held=pd.ask?pdBulkHeld(t,pd.ask):[];
     const bdis=g.ok&&pdColsReady()?'':'disabled';
@@ -981,12 +1003,13 @@ function pdRender(t,tid){
       <div class="meta pd-after">After you click, tell Thomas “go” (the team does not see clicks automatically).</div>
       ${pd.ask?`<div class="confirm">${ask.length?`<div><b>Approve ${ask.length} fixes for Dean Thorn?</b><br><span class="meta">IDs and first PDF page (${ask.length}): ${lst(ask)}.<br>Not approved: Done by you, ${nDoneBy}.<br>Skipped: ${held.length} HOLD-BACK (tick individually), ${nLeave} Leave.</span></div>`:`<b>Nothing to approve in this view: ${nApp} already applied by Dean, ${nWait} approved and waiting for Dean, ${held.length} HOLD-BACK (tick individually), ${nLeave} set to Leave.</b>`}${ask.length?` <button type="button" class="fb on" data-f="pdbulkyes" onclick="pdBulkYes('${tid}')">Yes, fix these ${ask.length}</button>`:''}<button type="button" class="fb" data-f="pdbulkno" onclick="pdBulkNo('${tid}')">Cancel</button></div>`:''}
       <div class="meta">Only you approve a fix. Dean Thorn applies it and Rosalind checks it. "Leave" means never actioned. SAFE / CHECK / RISKY on a row is Dean's note on layout risk.</div></div>`;
+    const xn=pdExportRows(t,pd).length;
     const fl=`<div class="filters"><div class="fg find"><span class="flab">Find by ID</span><input type="search" id="pd-find" class="pd-find" placeholder="ISOYC-045 or 045 (several: 045 332 034)" value="${e(pd.q)}" aria-label="Find by ID" onkeydown="if(event.key==='Enter')pdFind2('${tid}',this.value)" onchange="pdFind2('${tid}',this.value)"><button type="button" class="fb" onclick="pdFind2('${tid}',document.getElementById('pd-find').value)">Find</button>${pd.q?`<button type="button" class="fb" onclick="pdFind2('${tid}','')">Clear</button>`:''}</div>
       <div class="fg"><span class="flab">Show</span><select class="sortsel" ${pd.q?'disabled':''} onchange="pdFilt('${tid}','st',this.value)">${opt('all',pd.st,'All rows',stN.all)}${opt('you',pd.st,'Left for you',stN.you)}${opt('team',pd.st,'With the team',stN.team)}${opt('fin',pd.st,'Finished',stN.fin)}</select></div>
       <div class="fg"><span class="flab">Route</span><select class="sortsel" ${pd.q?'disabled':''} onchange="pdFilt('${tid}','rt',this.value)">${opt('ALL',pd.rt,'All routes',inSt.length)}${['FIX','QUERY','AUTHOR'].map(k=>opt(k,pd.rt,k,rtN(k))).join('')}</select></div>
       <div class="fg"><span class="flab">Severity</span><select class="sortsel" ${pd.q?'disabled':''} onchange="pdFilt('${tid}','sv',this.value)">${opt('any',pd.sv,'Any',svN('any'))}${['A','B','C'].map(k=>opt(k,pd.sv,k+' '+({A:'must fix',B:'should fix',C:'cosmetic'})[k],svN(k))).join('')}</select></div>
       <label class="fg hd" title="Hides every row marked Finished (fixed, or you marked it Done or Leave). On by default, so the list is what is left to do. Resets when you reload."><input type="checkbox" ${pd.hd?'checked':''} ${pd.q||pd.st==='fin'?'disabled':''} onchange="pdHide('${tid}',this.checked)"> Hide finished rows</label>
-      <span id="pd-stale" class="meta" hidden>List not re-sorted yet: <button type="button" class="fb" onclick="pdRefreshList('${tid}')">Refresh list</button></span><div class="count">${pd.q?(rows.length?rows.length+' found by ID, filters ignored':'No row with that ID in this title'):rows.length+(rows.length===1?' row':' rows')}</div></div>`;
+      <button type="button" class="fb new" id="pd-export" ${xn?'':'disabled'} title="Downloads the rows your filters show (Show / Route / Severity), without finished rows, in page order, as a spreadsheet file. Writes nothing back." onclick="pdExportCsv('${tid}')">&#11015; Export open rows (CSV)${xn?' ('+xn+')':''}</button><button type="button" class="fb" id="pd-copylist" ${xn?'':'disabled'} title="Copies the same rows as plain text for an email." onclick="pdCopyList('${tid}',this)">Copy list</button><span id="pd-stale" class="meta" hidden>List not re-sorted yet: <button type="button" class="fb" onclick="pdRefreshList('${tid}')">Refresh list</button></span><div class="count">${pd.q?(rows.length?rows.length+' found by ID, filters ignored':'No row with that ID in this title'):rows.length+(rows.length===1?' row':' rows')}</div></div>`;
     let lastBand=null, trs='';
     rows.forEach(o=>{ if(pd.sort==='page'){ const b=Math.floor((pdPg(o)-1)/100); if(b!==lastBand){ trs+=`<tr class="grp"><td colspan="6">PDF pp ${b*100+1}-${b*100+100}</td></tr>`; lastBand=b; } } trs+=pdRowHtml(tid,o,g); });
     body+=(team&&!g.ok?`<div class="teamnote">Team view (this browser has bph-pd-team=1). David does not see this list while the title is PARTIAL. Ticks are off.</div>`:'')+bulk+fl+
