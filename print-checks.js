@@ -886,7 +886,13 @@ const pdPg=o=>pqNum(o.pdf_page);
 const pdN=v=>{ const n=parseInt(v,10); return isNaN(n)?0:n; };
 function pdIsoNow(){ const d=new Date(), p=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes()); }
 function pdColsReady(){ return PD_FIX_COLS.concat(PD_MARK_COLS).every(c=>(pck.lH||[]).includes(c)); }
-function pdGate(t){ const cv=pdCov(t); if(!cv) return {ok:false,cv:null,why:'No coverage data yet'}; const ok=String(cv.flag||'').toUpperCase()==='COMPLETE'; return {ok,cv,why:ok?'':'PARTIAL'}; }
+// 02-12 David YES: a text-only source (Word .doc, no page images) is ready when the ONLY gap is "page images not viewed":
+// every non-blank page read by eye, none skimmed/unread, no image viewed at all, and every PARTIAL reason is an images-viewed line.
+// Anything else PARTIAL (genuinely unread pages, out-of-scope pages, page-count mismatch) stays gated. Image counts are never faked.
+function pdTextOnly(cv){ if(String(cv.flag||'').toUpperCase()!=='PARTIAL') return false;
+  const T=pdN(cv.pages_total), B=pdN(cv.pages_blank), why=String(cv.flag_reason||'').split(';').map(x=>x.trim()).filter(Boolean);
+  return T>0&&pdN(cv.pages_read)===T-B&&pdN(cv.pages_skimmed)===0&&pdN(cv.pages_not_read)===0&&pdN(cv.images_viewed)===0&&why.length>0&&why.every(x=>/^\d+ of \d+ page images viewed$/i.test(x)); }
+function pdGate(t){ const cv=pdCov(t); if(!cv) return {ok:false,cv:null,why:'No coverage data yet'}; const textOnly=pdTextOnly(cv), ok=String(cv.flag||'').toUpperCase()==='COMPLETE'||textOnly; return {ok,cv,textOnly,why:ok?'':'PARTIAL'}; }
 function pdChips(o){ const a=pdSt(o); return '<div class="chips">'+PD_STAGES.map((n,i)=>`<span class="chip ${i<=a?'on':''} ${i===a?'cur':''}" title="${e(PD_WHO[i])}">${n}</span>`).join('<em>›</em>')+'</div>'; }
 // r108 23-11: safe_class (col AX, read tolerantly: an older Sheet copy without it gives no chip, no filter, no SAFE button)
 const PD_SC=['SAFE','CHECK','RISKY'], PD_SC_TIP='SAFE = same length or shorter, no line or page will move; CHECK = Dean looks at reflow; RISKY = likely reflow';
@@ -938,17 +944,17 @@ function pdRowHtml(tid,o,g){ const m=pdMark(o), cls=m==='Open'?'s-open':m==='Don
   <td><div class="cl"><select data-k="${k}" data-f="pdmark" aria-label="Your mark" onchange="pdSetMark('${tid}',this.dataset.k,this.value)">${['Open','Done','Leave'].map(x=>`<option ${m===x?'selected':''}>${x}</option>`).join('')}</select><span class="dt">${o.david_note_date?e(dm(o.david_note_date)):''}</span>${pdOkBox(tid,o,g)}<textarea class="note" rows="4" data-k="${k}" data-f="pdnote" placeholder="${o.route==='AUTHOR'?'My answer for the author':'Your note'}" aria-label="Your note" oninput="pdNote('${tid}',this.dataset.k,this.value)">${e(o.david_note||'')}</textarea>${m==='Leave'&&!String(o.david_note||'').trim()?'<div class="okn">Please add a note on why you are leaving this.</div>':''}<div class="pck-saved" id="pd-sv-${cssId(o.key)}"></div></div></td></tr>`; }
 function pdCoverHtml(t,g,rows){ const cv=g.cv;
   if(!cv) return `<div class="cov"><div class="banner"><div class="big">NOT READY</div><div class="txt">No coverage data for this title yet.</div></div></div><div class="notready">Not ready: nothing for you to do.</div>`;
-  const TOT=pdN(cv.pages_total), eye=pdN(cv.pages_read), mech=pdN(cv.pages_skimmed), not=pdN(cv.pages_not_read), blank=pdN(cv.pages_blank), pct=TOT?Math.round(eye/TOT*100):0;
+  const TOT=pdN(cv.pages_total), eye=pdN(cv.pages_read), mech=pdN(cv.pages_skimmed), not=pdN(cv.pages_not_read), blank=pdN(cv.pages_blank), NB=(TOT-blank)>0?TOT-blank:TOT, pct=NB?Math.round(eye/NB*100):0;   // 02-12: % over non-blank pages (blank pages are not readable)
   const imgT=pdN(cv.images_total), imgV=pdN(cv.images_viewed);
   const TIP={eye:'Read by eye: a person has read this page, start to finish.',mech:'Script-checked only: only the automatic checks have run (spelling, doubled words, unmatched quotes). No person has read it yet.',not:'Not checked: nothing has run on this page yet.'};
-  const bar=`<div class="bar"><i class="e" style="width:${TOT?eye/TOT*100:0}%"></i><i class="m" style="width:${TOT?mech/TOT*100:0}%"></i><i class="x" style="width:${TOT?not/TOT*100:0}%"></i></div>`;
-  const card=(k,l,v)=>`<div class="n ${k}" title="${e(TIP[k])}"><div class="l">${l}</div><div class="v">${v} <small>of ${TOT}${k==='eye'?' · '+pct+'%':''}</small></div><div class="tip">${e(TIP[k])}</div></div>`;
+  const bar=`<div class="bar"><i class="e" style="width:${NB?eye/NB*100:0}%"></i><i class="m" style="width:${NB?mech/NB*100:0}%"></i><i class="x" style="width:${NB?not/NB*100:0}%"></i></div>`;
+  const card=(k,l,v)=>`<div class="n ${k}" title="${e(TIP[k])}"><div class="l">${l}</div><div class="v">${v} <small>of ${NB}${k==='eye'?' · '+pct+'%':''}</small></div><div class="tip">${e(TIP[k])}</div></div>`;
   const imgTxt=imgT?` ${imgV} of ${imgT} pictures looked at.`:'';
-  if(!g.ok) return `<div class="cov"><div class="banner"><div class="big">NOT READY</div><div class="txt">Not everything has been checked yet: ${eye} of ${TOT} interior pages read by eye (${pct}%).${imgTxt}${(!imgT&&cv.flag_reason)?' ('+e(cv.flag_reason)+')':''}</div></div>
+  if(!g.ok) return `<div class="cov"><div class="banner"><div class="big">NOT READY</div><div class="txt">Not everything has been checked yet: ${eye} of ${NB} interior pages read by eye (${pct}%).${imgTxt}${(!imgT&&cv.flag_reason)?' ('+e(cv.flag_reason)+')':''}</div></div>
     <div class="covbody">${bar}<div class="prog" title="${e(TIP.mech)}">Team progress (no action for you): ${mech} pages script-checked only, ${not} not checked yet.</div></div></div><div class="notready">Not ready: nothing for you to do.</div>`;
   const A=rows.filter(o=>o.severity==='A').length,B=rows.filter(o=>o.severity==='B').length,C=rows.filter(o=>o.severity==='C').length;
   const lg=`<div class="legend"><span title="${e(TIP.eye)}"><s style="background:var(--sage)"></s>Read by eye</span><span title="${e(TIP.mech)}"><s style="background:#e0a868"></s>Script-checked only</span><span title="${e(TIP.not)}"><s style="background:var(--red)"></s>Not checked</span></div>`;
-  return `<div class="cov ok"><div class="banner"><div class="big">COMPLETE</div><div class="txt">Every one of the ${TOT} interior pages has been read by eye.${imgT?' All '+imgT+' pictures looked at.':''} This list is final for this PDF revision.</div></div>
+  return `<div class="cov ok"><div class="banner"><div class="big">COMPLETE</div><div class="txt">Every one of the ${NB} interior pages has been read by eye.${g.textOnly?' Text read in full (.doc, no page images).':imgT?' All '+imgT+' pictures looked at.':''} This list is final for this PDF revision.</div></div>
     <div class="covbody"><div class="nums">${card('eye','Read by eye',eye)}${card('mech','Script-checked only',mech)}${card('not','Not checked',not)}<div class="n"><div class="l">Findings</div><div class="v">${rows.length} <small>A ${A} · B ${B} · C ${C}</small></div></div></div>${bar}${lg}
     <div class="meta">Interior ${TOT} pp${blank?' (+ '+blank+' blank)':''}; figures come from the page ledger, never estimated.${cv.ledger_file?' Ledger: '+e(cv.ledger_file)+'.':''}${cv.updated?' Updated '+e(dm(cv.updated))+'.':''}</div></div></div>`; }
 function pdRender(t,tid){
