@@ -5789,7 +5789,24 @@ function renderAuthor(t){const id=t.id;const a=t.authorInfo;
     ${frow('Contributor(s)',richTa(id,'otherContribs','authorInfo.otherContributors',a.otherContributors,'Any additional contributor(s), separate from the main author(s)…'),'full')}
     ${frow('Socials & Societies',richTa(id,'socials','authorInfo.socials',a.socials,'One per line is fine…'),'full')}
     ${frow('Previous Publications',richTa(id,'prevPubs','authorInfo.previousPublications',a.previousPublications,''),'full')}
-  </div>`;}
+  </div>${authorFormAHtml(id,a)}`;}
+
+// 2026-12-15 (Marcus Webb) — "From the author's Form A": the Form A answers that had no BPH home
+// (David: Form A and BPH are a mirror match, nothing the author gives may be lost). One collapsed block under
+// the Author box, no new screen. Plain text, stored as keys in the existing authorInfo_json cell (no new Sheet column).
+// Opens by itself when any of them holds text.
+const FORMA_FIELDS=[
+  ['affiliation','Academic job title / institution'],['revisedEdition','Revised or updated edition: what is new'],
+  ['significantDates','Significant dates, events, anniversaries'],['conferencesEvents','Conferences, festivals, events attending'],
+  ['academicCourses','Academic institutions / courses'],['reviewVenues','Review venues (magazines, blogs, sites)'],
+  ['virtualMeetings','Virtual meetings / online talks'],['authorPromotionFull','Author\'s promotion plan (full text)'],
+  ['excerptNote','Excerpt: sample chapter address or note'],['quotesNote','Quotes: the author\'s own words'],
+  ['anythingElse','Anything else the author told us'],['formARecord','Form A record (submission, tick, comments, genre as written)']];
+function authorFormAHtml(id,a){
+  const any=FORMA_FIELDS.some(f=>String(a[f[0]]||'').trim());
+  return `<details class="forma-block" ${any?'open':''} style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">From the author's Form A${any?'':' (empty)'}</summary><div class="field-grid">${
+    FORMA_FIELDS.map(f=>frow(f[1],ta(`f-${id}-forma-${f[0]}`,a[f[0]]||'','',`fc('${id}','authorInfo.${f[0]}',this.value)`,'tall'),'full')).join('')}</div></details>`;
+}
 
 // Items 25/26 — reworked pipeline: each stage is its own bounded box with
 // its status shown inside it (not a floating pill elsewhere), grouped into
