@@ -5799,7 +5799,8 @@ const FORMA_FIELDS=[
   ['affiliation','Academic job title / institution'],['revisedEdition','Revised or updated edition: what is new'],
   ['significantDates','Significant dates, events, anniversaries'],['conferencesEvents','Conferences, festivals, events attending'],
   ['academicCourses','Academic institutions / courses'],['reviewVenues','Review venues (magazines, blogs, sites)'],
-  ['virtualMeetings','Virtual meetings / online talks'],['authorPromotionFull','Author\'s promotion plan (full text)'],
+  ['virtualMeetings','Virtual meetings / online talks'],  // 15-12: authorPromotionFull hidden (moved under David's Marketing Notes UK/USA); the key stays in authorInfo_json, nothing purged
+  
   ['excerptNote','Excerpt: sample chapter address or note'],['quotesNote','Quotes: the author\'s own words'],
   ['anythingElse','Anything else the author told us'],['formARecord','Form A record (submission, tick, comments, genre as written)']];
 function authorFormAHtml(id,a){
