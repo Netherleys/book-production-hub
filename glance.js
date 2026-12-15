@@ -19,18 +19,18 @@ const NOW=()=>{ const d=new Date(), p=n=>String(n).padStart(2,'0'); return p(d.g
 
 (function(){ if(document.getElementById('gl-css')) return; const st=document.createElement('style'); st.id='gl-css'; st.textContent=`
 .gl{margin:0 0 16px}
-.gl-panel{border:2px solid #111;border-radius:12px;overflow:hidden;background:#fff;color:var(--text,#14130F);scroll-margin-top:calc(var(--hh,60px) + 46px)}
-.gl-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;background:#1B1914;color:#F1EAD9;flex-wrap:wrap}
-.gl-head h3{font-size:1rem;margin:0;color:#F1EAD9}.gl-fresh{font-size:.78rem;color:#B9AF9B}
-.gl-top{display:grid;grid-template-columns:150px 1fr;gap:16px;padding:14px;border-bottom:1px solid #D2CBB8}
+.gl-panel{border:4px solid #3F5D42;border-radius:12px;overflow:hidden;background:#F3F6EE;box-shadow:0 0 0 1px #111,0 3px 12px rgba(63,93,66,.22);color:var(--text,#14130F);scroll-margin-top:calc(var(--hh,60px) + 46px)}
+.gl-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;background:#3F4C3A;border-bottom:3px solid #3F5D42;color:#F1EAD9;flex-wrap:wrap}
+.gl-head h3{font-size:1rem;margin:0;color:#F1EAD9}.gl-fresh{font-size:.78rem;color:#DCE3D2}
+.gl-top{display:grid;grid-template-columns:150px 1fr;gap:16px;padding:14px;border-bottom:1px solid #B9C7B0}
 .gl-cover{width:150px;aspect-ratio:2/3;border:1px solid #111;overflow:hidden;background:#F4F1E8;display:flex;align-items:center;justify-content:center;text-align:center;font-size:.8rem;color:#6B6459;padding:6px}
 .gl-cover img{width:100%;height:100%;object-fit:cover;display:block}
 .gl-top h2{font-size:1.3rem;margin:0}.gl-sub{color:#6B6459;font-size:.9rem;margin:2px 0 8px}
 .gl-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 14px;font-size:.84rem}
 .gl-facts div{min-width:0;overflow-wrap:anywhere}.gl-facts b{display:block;font-size:.68rem;letter-spacing:.05em;text-transform:uppercase;color:#6B6459}
-.gl-sh{background:#F4F1E8;padding:6px 14px;font-size:.72rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#4B453C;display:flex;justify-content:space-between;gap:10px;border-top:1px solid #D2CBB8}
+.gl-sh{background:#E3EADA;padding:6px 14px;font-size:.72rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#4B453C;display:flex;justify-content:space-between;gap:10px;border-top:1px solid #B9C7B0}
 .gl-sh span+span{font-weight:700;color:#6B6459;text-align:right}
-.gl-row{display:grid;grid-template-columns:150px 1fr auto;gap:12px;align-items:center;padding:8px 14px;border-bottom:1px solid #E4DFD1;font-size:.85rem}
+.gl-row{display:grid;grid-template-columns:150px 1fr auto;gap:12px;align-items:center;padding:8px 14px;border-bottom:1px solid #D5DECB;font-size:.85rem}
 .gl-row:last-child{border-bottom:0}.gl-row .k{font-weight:700}.gl-row .m{color:#4B453C;line-height:1.45;min-width:0;overflow-wrap:anywhere}
 .gl-row .m a{color:#2B5AA8}.gl-sub2{color:#6B6459;font-size:.78rem}
 .gl-pill{display:inline-block;font-size:.7rem;font-weight:800;border-radius:999px;padding:2px 10px;white-space:nowrap;border:1px solid}
@@ -41,7 +41,7 @@ const NOW=()=>{ const d=new Date(), p=n=>String(n).padStart(2,'0'); return p(d.g
 .gl-q{display:grid;grid-template-columns:78px 1fr;gap:10px;padding:10px 14px;border-bottom:1px solid #E4DFD1;font-size:.86rem}
 .gl-q:last-child{border-bottom:0}.gl-q .w{font-size:.72rem;color:#6B6459;font-weight:700}
 .gl-ans{margin-top:4px;font-size:.8rem;color:#2f4f35}.gl-wait{margin-top:4px;font-size:.78rem;color:#6B6459}
-.gl-note{font-size:.72rem;color:#6B6459;padding:6px 14px;background:#FFFEFA;border-top:1px solid #E4DFD1}
+.gl-note{font-size:.72rem;color:#6B6459;padding:6px 14px;background:#EAF0E2;border-top:1px solid #D5DECB}
 .gl-btn{font:600 .72rem inherit;background:none;color:#F1EAD9;border:1px solid #B9AF9B;border-radius:4px;padding:1px 8px;cursor:pointer;margin-left:8px}
 @media(max-width:760px){.gl-top{grid-template-columns:1fr}.gl-facts{grid-template-columns:1fr 1fr}.gl-row{grid-template-columns:1fr}}
 `; document.head.appendChild(st); })();
