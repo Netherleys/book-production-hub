@@ -3283,7 +3283,7 @@ function renderDetail(){
   // CSS in index.html) rather than a hard section break or a text label —
   // David's own word was "subtly" when he asked about this.
   let _prevGroup=SECTION_GROUPS[SECTION_KEYS[0]]; // seeded so the very first section (right under "Top") never gets a redundant divider
-  const tocNavHtml=`<nav class="toc-sidenav" id="toc-nav"><a class="toc-side-item" data-section-key="top" href="#dtop-${t.id}" onclick="jumpToTop('${t.id}');return false;">Top</a>${SECTION_KEYS.map(k=>{
+  const tocNavHtml=`<nav class="toc-sidenav" id="toc-nav"><a class="toc-side-item" data-section-key="top" href="#dtop-${t.id}" onclick="jumpToTop('${t.id}');return false;">Top</a><a class="toc-side-item" data-section-key="glance" href="#gl-${t.id}" onclick="jumpToGlance('${t.id}');return false;">At a glance</a>${SECTION_KEYS.map(k=>{
     const grp=SECTION_GROUPS[k];
     const isGroupStart = grp!==_prevGroup;
     _prevGroup=grp;
@@ -3343,6 +3343,7 @@ function renderDetail(){
           ${renderLinksStrip(t)}
           ${pjInScope(t)?pjDetailHtml(t):''}
         </div>
+        ${typeof glanceSectionHtml==='function'?glanceSectionHtml(t):''}
         ${renderExportButtons(t)}
         ${renderKeyContacts(t)}
         <div class="accordion" id="accordion-${t.id}">${accordionHtml}</div>
@@ -3357,6 +3358,7 @@ function renderDetail(){
   // first-open case is handled by toggleAccord() itself.
   if(isOpen(t.id,'poTracker') && !poTrackerLoadedFor[t.id]){ poTrackerLoadedFor[t.id]=true; loadPoTrackerFor(t.id); }
   if(isOpen(t.id,'printChecks') && typeof pckOpen==='function') pckOpen(t.id); // Round 93
+  if(typeof glanceOpen==='function') glanceOpen(t.id); // r124 At a glance panel (read-only)
   if(pjInScope(t)) loadXeroPoCache().then(()=>pjFillDetail(t.id)).catch(()=>{}); // Round 91
   // Round 13 (2026-08-12) — was SECTION_KEYS[0] ('dates'); the detail view
   // actually opens scrolled to the top box, not "Dates & Scheduling", so
@@ -3973,7 +3975,8 @@ function updateSectionScrollSpy(){
   // (jumpToTop()/the 'top' entry above), that's the correct highlight for
   // this case, not a false-positive "Dates & Scheduling".
   if(!best){
-    setActiveSideNavItem('top');
+    const _gl=selectedId&&document.getElementById(`gl-${selectedId}`); // r124: At a glance entry
+    setActiveSideNavItem(_gl&&_gl.getBoundingClientRect().top<=markerY?'glance':'top');
     // Round 20 (2026-08-19) — same "how far past its scroll-margin-anchored
     // top edge" measurement as the section case below, aimed at the fixed
     // #dtop-<id> box instead of an .accord-header, so Recently Viewed can
