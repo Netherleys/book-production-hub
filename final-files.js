@@ -202,6 +202,8 @@ async function save(tid,rows,msg){
   const u=U(tid); try{ await ffAppend(rows); u.msg=msg+(devMode?' (preview, not written)':''); }catch(e){ u.msg=''; if(typeof showReconnect==='function') showReconnect('Final Files not saved: '+(e.message||e), typeof isAuthFailure==='function'&&isAuthFailure(e)); }
   ffRender(tid); setTimeout(()=>{ if(u.msg===msg+(devMode?' (preview, not written)':'')){ u.msg=''; ffRender(tid); } },4000);
 }
+window.ffLoadLog=ffLoadLog; // r128: At a glance shows the latest sends
+window.ffSends=tid=>printersOf(tid).filter(p=>p.sent).map(p=>({name:p.name,date:lastDate(p.sent),po:poText(p.po),file:p.file}));
 window.ffFetchFeed=ffFetch; window.ffFolderFor=folderFor; window.ffFeedState=()=>ff; // r124: read-only access for the At a glance panel (glance.js)
 window.ffRefresh=async tid=>{ ff.data=null; ff.log=null; ff.mem=devMode?ff.mem:[]; ffRender(tid); await Promise.all([ffFetch(true),ffLoadLog(true)]); ffRender(tid); };
 window.ffCopyPath=async tid=>{ const f=folderFor(tid); if(!f) return; const p=f.candidate.path||f.folder, u=U(tid); try{ await navigator.clipboard.writeText(p); u.msg='Path copied: '+p; }catch(e){ u.msg='Could not copy; path is '+p; } ffRender(tid); };

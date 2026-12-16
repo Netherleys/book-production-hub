@@ -105,6 +105,9 @@ function printJobsHtml(t){
     const c={g:'ok',a:'warn',r:'bad',n:'none'}[stt];
     out.push(row(PJ_LABEL[terr]+' · '+(terr==='ebook'?(r.by||'eBook'):(r.printer||'—')), (r.next?E(r.next):'<span class="gl-sub2">No note</span>')+(bits.length?'<br><span class="gl-sub2">'+bits.join(' · ')+'</span>':''), pill(c,pjStateLabel(t,terr,stt))));
   });
+  // r128: what was last sent to each printer (Print Checks > Final Files log), under any To the Printer lines
+  const sends=(typeof window.ffSends==='function')?window.ffSends(t.id):[];
+  sends.forEach(p=>out.push(row('Sent · '+p.name,'<b>'+E(p.date)+'</b> · '+E(p.po)+(p.file?'<br><span class="gl-sub2">'+E(p.file)+'</span>':''),pill('ok','sent'))));
   return out.length?out.join(''):row('Print jobs','<span class="gl-sub2">Nothing recorded yet on To the Printer.</span>',pill('none','none'));
 }
 function dueBand(t){
@@ -116,8 +119,10 @@ function dueBand(t){
 function extraRow(label,x,notTracked){
   if(!x) return row(label,'<span class="gl-sub2">'+E(notTracked)+'</span>',pill('none','not tracked yet'));
   const dnu=(x.do_not_use||[]).filter(Boolean);
-  return row(label,'<b>'+E(x.name||'')+'</b>'+(x.version?' · '+E(x.version):'')+(x.mtime?' · '+E(dmy(x.mtime)):'')+(dnu.length?'<br><b>DO NOT USE:</b> '+dnu.map(E).join(', '):''),
-    dnu.length?pill('warn','check'):pill('ok',x.version?String(x.version):'found'));
+  const many=x.candidates||[];
+  const list=many.length?'<details><summary class="gl-sub2">'+many.length+' candidates, newest first</summary>'+many.map(c=>'<div class="gl-sub2">'+E(c.name)+' · '+E(dmy(c.mtime))+'</div>').join('')+'</details>':'';
+  return row(label,'<b>'+E(x.name||'')+'</b>'+(x.version?' · '+E(x.version):'')+(x.mtime?' · '+E(dmy(x.mtime)):'')+(dnu.length?'<br><b>DO NOT USE:</b> '+dnu.map(E).join(', '):'')+list,
+    dnu.length||x.check?pill('warn','check'):pill('ok',x.version?String(x.version):'found'));
 }
 function filesHtml(t,fx){
   if(!fx||!fx.data) return row('Files','<span class="gl-sub2">'+E((fx&&fx.err)||'Loading…')+' Open Print Checks below for the same data when the PC helper is running.</span>',pill('none','not available'));
@@ -171,7 +176,7 @@ function render(tid){
     +fact('Liaison',t.authorLiaison)+fact('Revision code',rev||'not read yet')+fact('Block',d.releaseBlock)
     +'</div></div></div>';
   h+=stageHtml(t);
-  h+='<div class="gl-sh"><span>Print jobs</span><span>from To the Printer</span></div>'+printJobsHtml(t);
+  h+='<div class="gl-sh"><span>Print jobs</span><span>from To the Printer + Print Checks</span></div>'+printJobsHtml(t);
   h+='<div class="gl-sh"><span>Most up-to-date files</span><span>from the Final Files scanner</span></div>'+filesHtml(t,fx);
   const fe=(t.futureEdition||{}), fei=String(fe.infoAndChanges||'').replace(/<[^>]*>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim();
   h+='<div class="gl-sh"><span>Future edition</span><span>BPH Future edition notes</span></div>'
@@ -186,10 +191,10 @@ function render(tid){
 window.glanceSectionHtml=t=>'<div class="gl" id="gl-'+E(t.id)+'"></div>';
 window.glanceOpen=async function(tid){
   render(tid); // immediate: everything from the title itself
-  const jobs=[]; if(typeof window.ffFetchFeed==='function') jobs.push(window.ffFetchFeed()); jobs.push(loadQueries());
+  const jobs=[]; if(typeof window.ffFetchFeed==='function') jobs.push(window.ffFetchFeed()); jobs.push(loadQueries()); if(typeof window.ffLoadLog==='function') jobs.push(window.ffLoadLog());
   await Promise.allSettled(jobs); render(tid);
 };
-window.glanceRefresh=async function(tid){ gl.q=null; const jobs=[loadQueries(true)]; if(typeof window.ffFetchFeed==='function') jobs.push(window.ffFetchFeed(true)); await Promise.allSettled(jobs); render(tid); };
+window.glanceRefresh=async function(tid){ gl.q=null; const jobs=[loadQueries(true)]; if(typeof window.ffLoadLog==='function') jobs.push(window.ffLoadLog(true)); if(typeof window.ffFetchFeed==='function') jobs.push(window.ffFetchFeed(true)); await Promise.allSettled(jobs); render(tid); };
 window.glanceToggleDone=function(tid){ if(!stShowDone.delete(tid)) stShowDone.add(tid); render(tid); };
 window.jumpToGlance=function(tid){
   const el=document.getElementById('glp-'+tid)||document.getElementById('gl-'+tid);
