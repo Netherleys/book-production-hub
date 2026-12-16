@@ -38,6 +38,7 @@ const NOW=()=>{ const d=new Date(), p=n=>String(n).padStart(2,'0'); return p(d.g
 .gl-bad{background:#F7E6E1;color:#8a3626;border-color:#B5503C}.gl-none{background:#F4F1E8;color:#4B453C;border-color:#D2CBB8}
 .gl-strip{display:flex;flex-wrap:wrap;gap:5px;padding:10px 14px}
 .gl-st{font-size:.72rem;padding:3px 8px;border-radius:5px;border:1px solid}
+.gl-more{padding:6px 14px;border-top:1px solid #D5DECB;font-size:.8rem}.gl-more a{color:#2B5AA8}
 .gl-q{display:grid;grid-template-columns:78px 1fr;gap:10px;padding:10px 14px;border-bottom:1px solid #E4DFD1;font-size:.86rem}
 .gl-q:last-child{border-bottom:0}.gl-q .w{font-size:.72rem;color:#6B6459;font-weight:700}
 .gl-ans{margin-top:4px;font-size:.8rem;color:#2f4f35}.gl-wait{margin-top:4px;font-size:.78rem;color:#6B6459}
@@ -73,15 +74,22 @@ const row=(k,m,p)=>'<div class="gl-row"><span class="k">'+E(k)+'</span><span cla
 const jump=(tid,key,label)=>'<a href="#" onclick="jumpToSection(\''+E(tid)+'\',\''+key+'\');return false">'+E(label)+'</a>';
 function priceLine(t){ const p=t.price||{}, a=[]; if(p.pbkGBP||p.pbkUSD) a.push('PBK '+[p.pbkGBP,p.pbkUSD].filter(Boolean).join(' / ')); if(p.hbkGBP) a.push('HBK '+p.hbkGBP); if(p.ebkUSD) a.push('eBook '+p.ebkUSD); return a.join(' · '); }
 function trimShort(s){ s=String(s||''); const m=/(\d+)\s*mm\s*x\s*(\d+)\s*mm/i.exec(s); return m?(m[1]+' x '+m[2]+' mm'):s; }
+// r126: outstanding stages only; the done / not required ones sit behind a "Show N done" link.
+const stShowDone=new Set();
+const stDone=s=>s.status==='Complete'||s.status==='Not Required';
+function stageChip(s){
+  const c=stDone(s)?'ok':s.status==='In Progress'?'warn':'none';
+  const tail=c==='ok'?' ✓'+(s.expectedDate&&s.status==='Complete'?' '+dm(s.expectedDate):''):(s.status==='In Progress'?' · in progress':' · '+(s.status||'Not Started'));
+  const note=s.notes?' · '+String(s.notes).replace(/\s+/g,' ').slice(0,40):'';
+  return '<span class="gl-st gl-'+c+'" title="'+E(s.name+': '+(s.status||'')+(s.notes?' — '+s.notes:''))+'">'+E(s.name)+E(tail)+E(note)+'</span>';
+}
 function stageHtml(t){
-  const st=((t.pipeline||{}).stages||[]);
-  if(!st.length) return '<div class="gl-strip"><span class="gl-sub2">No stages recorded.</span></div>';
-  return '<div class="gl-strip">'+st.map(s=>{
-    const c=(s.status==='Complete'||s.status==='Not Required')?'ok':s.status==='In Progress'?'warn':'none';
-    const tail=c==='ok'?' ✓'+(s.expectedDate&&s.status==='Complete'?' '+dm(s.expectedDate):''):(s.status==='In Progress'?' · in progress':' · '+(s.status||'Not Started'));
-    const note=s.notes?' · '+String(s.notes).replace(/\s+/g,' ').slice(0,40):'';
-    return '<span class="gl-st gl-'+c+'" title="'+E(s.name+': '+(s.status||'')+(s.notes?' — '+s.notes:''))+'">'+E(s.name)+E(tail)+E(note)+'</span>';
-  }).join('')+'</div>';
+  const st=((t.pipeline||{}).stages||[]), open=st.filter(s=>!stDone(s)), n=st.length-open.length, all=stShowDone.has(t.id);
+  const head='<div class="gl-sh"><span>Stage strip'+(st.length?' · '+open.length+' outstanding':'')+'</span><span>from BPH Production tab</span></div>';
+  if(!st.length) return head+'<div class="gl-strip"><span class="gl-sub2">No stages recorded.</span></div>';
+  const list=all?st:open;
+  return head+'<div class="gl-strip">'+(list.length?list.map(stageChip).join(''):'<span class="gl-sub2">Nothing outstanding.</span>')+'</div>'
+    +(n?'<div class="gl-more"><a href="#" onclick="glanceToggleDone(\''+E(t.id)+'\');return false">'+(all?'Hide ':'Show ')+n+' done / not required</a></div>':'');
 }
 function printJobsHtml(t){
   if(typeof pjOf!=='function') return '';
@@ -162,7 +170,7 @@ function render(tid){
     +fact('Pages · trim',[c.pages?c.pages+' pp':'',trimShort(c.trimSize)].filter(Boolean).join(' · '))+fact('ISBN (PBK)',c.isbnPbk)+fact('Contract',contract?contract.status:'')
     +fact('Liaison',t.authorLiaison)+fact('Revision code',rev||'not read yet')+fact('Block',d.releaseBlock)
     +'</div></div></div>';
-  h+='<div class="gl-sh"><span>Stage strip</span><span>from BPH Production tab</span></div>'+stageHtml(t);
+  h+=stageHtml(t);
   h+='<div class="gl-sh"><span>Print jobs</span><span>from To the Printer</span></div>'+printJobsHtml(t);
   h+='<div class="gl-sh"><span>Most up-to-date files</span><span>from the Final Files scanner</span></div>'+filesHtml(t,fx);
   const fe=(t.futureEdition||{}), fei=String(fe.infoAndChanges||'').replace(/<[^>]*>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim();
@@ -182,6 +190,7 @@ window.glanceOpen=async function(tid){
   await Promise.allSettled(jobs); render(tid);
 };
 window.glanceRefresh=async function(tid){ gl.q=null; const jobs=[loadQueries(true)]; if(typeof window.ffFetchFeed==='function') jobs.push(window.ffFetchFeed(true)); await Promise.allSettled(jobs); render(tid); };
+window.glanceToggleDone=function(tid){ if(!stShowDone.delete(tid)) stShowDone.add(tid); render(tid); };
 window.jumpToGlance=function(tid){
   const el=document.getElementById('glp-'+tid)||document.getElementById('gl-'+tid);
   if(el) el.scrollIntoView({behavior:'smooth',block:'start'});
