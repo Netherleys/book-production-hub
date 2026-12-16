@@ -15,7 +15,7 @@ const DEFAULT_PRINTERS=['Biddles','LSI','IBI'], KNOWN_PRINTERS=['Biddles','LSI',
 const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const ff={data:null, err:'', loading:null, log:null, logErr:'', mem:[]};
 const fu={}; // per-title UI state
-const U=id=>fu[id]||(fu[id]={sendOpen:'',edit:false,showList:false,showMatched:false,msg:''});
+const U=id=>fu[id]||(fu[id]={sendOpen:'',edit:false,older:false,showList:false,showMatched:false,msg:''});
 const E=s=>(typeof esc==='function'?esc(s):String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])));
 function fdt(s){ const m=/^(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d:\d\d))?/.exec(String(s||'')); return m?(m[1]+' '+MON[+m[2]-1]+' '+(+m[3])+(m[4]?', '+m[4]:'')):String(s||''); }
 function fd(s){ return fdt(String(s||'').slice(0,10)); }
@@ -100,7 +100,8 @@ function printersOf(tid){
   const rs=rowsFor(tid).filter(r=>r.kind==='printer_add'||r.kind==='printer_remove');
   let list; if(!rs.length) list=DEFAULT_PRINTERS.slice(); else { list=[]; rs.forEach(r=>{ const i=list.indexOf(r.key); if(r.kind==='printer_add'&&i<0) list.push(r.key); if(r.kind==='printer_remove'&&i>=0) list.splice(i,1); }); }
   const sent=latest(tid,'printer_sent');
-  return list.map(n=>{ const s=sent.get(n); return {name:n, sent:s&&s.value?s.value:'', po:s&&s.value?s.note:''}; });
+  // The sent row's note holds "PO · file: name.pdf" (older rows: PO only).
+  return list.map(n=>{ const s=sent.get(n), note=s&&s.value?String(s.note||''):'', i=note.indexOf('file: '); return {name:n, sent:s&&s.value?s.value:'', po:(i<0?note:note.slice(0,i).replace(/[\s·]+$/,'')), file:i<0?'':note.slice(i+6)}; });
 }
 function folderFor(tid){
   const fs=((ff.data||{}).folders||[]).filter(f=>f.title_id===tid);
@@ -109,6 +110,8 @@ function folderFor(tid){
 }
 
 // ── render ──
+const lastDate=s=>{ const m=/^(\d{4})-(\d\d)-(\d\d)/.exec(String(s||'')); return m?(+m[3])+' '+MON[+m[2]-1]+' '+m[1]:String(s||''); };
+const poText=po=>po&&!/^none/i.test(po)?po:(/upload/i.test(po||'')?'upload, no PO':'no PO');
 function ffSectionHtml(t){ return '<div class="ff" id="ff-'+t.id+'"><div class="ff-empty">Loading Final Files + Checks…</div></div>'; }
 async function ffOpen(tid){ await Promise.all([ffFetch(),ffLoadLog()]); ffRender(tid); }
 const pillOf=r=>r==='PASS'?['ff-ok','PASS']:r==='FAIL'?['ff-bad','FAIL']:r==='WARN'?['ff-warn','WARN']:r==='CHECK'?['ff-warn','CHECK']:['ff-none',r||'NOTE'];
@@ -145,11 +148,15 @@ function ffRender(tid){
   h+='<div class="ff-row"><span class="k">File</span><span class="m"><b>'+E(c.name)+'</b><br>'+E(fileSub)+'<br><code>'+(c.sha256?'sha256 '+E(c.sha256.slice(0,8))+'…'+E(c.sha256.slice(-7)):'fingerprint pending ('+E(c.hash_status)+')')+'</code> · folder <code>'+E(f.folder.split('\\').slice(-2).join('\\'))+'</code>'+(c.revision_code?' · Revision code on the title page: '+E(c.revision_code):'')+'<br><button type="button" class="ff-btn" onclick="ffReveal(\''+tid+'\')">Open folder</button> <button type="button" class="ff-btn" onclick="ffCopyPath(\''+tid+'\')">Copy path</button></span>'+(appr?'<span class="ff-pill ff-ok">APPROVED '+E(fd(appr.saved_at)).toUpperCase()+'</span>':apBtn||'<span class="ff-pill ff-none">NOT APPROVED</span>')+'</div>';
   h+='<div class="ff-row"><span class="k">Newer file?</span><span class="m">'+(newerPdf?'A newer PDF was saved in the same folder: <span class="ff-hl">'+E(newerPdf.name)+', '+E(fdt(newerPdf.mtime_iso))+'</span>.':'This is the newest PDF in the print folder. '+((f.superseded||[]).length?(f.superseded.length+' older export'+(f.superseded.length>1?'s':'')+' sit in OLD.'):''))+'</span><span class="ff-pill '+(newerPdf?'ff-warn':'ff-ok')+'">'+(newerPdf?'NEWER EXISTS':'NEWEST')+'</span></div>';
   if(src){
-    const b=src.built_from, newerS=(src.newer_than_pdf||[])[0];
-    const bl=b?('<b>'+E(b.name)+'</b> · modified '+E(fdt(b.mtime_iso))+' · '+E(b.app)+(b.in_old?' (in an OLD folder)':'')+'<br><span class="ff-sub">'+E(src.confidence==='likely'?'Likely: ':'Unsure: ')+E(src.reason)+'. PDF made by '+E(src.pdf_creator||'unknown app')+', exported '+E(fdt(src.pdf_created))+'.</span>'):('Could not tell: <span class="ff-sub">'+E(src.reason)+'</span>');
-    h+='<div class="ff-row"><span class="k">Built from (source)</span><span class="m">'+bl+(newerS?'<br><span class="ff-hl">A newer source exists: '+E(newerS.name)+', modified '+E(fdt(newerS.mtime_iso))+'</span>':'')+'</span><span class="ff-pill '+(newerS?'ff-warn':b&&src.confidence==='likely'?'ff-ok':b?'ff-warn':'ff-none')+'">'+(newerS?'SOURCE NOT NEWEST':b&&src.confidence==='likely'?'SOURCE MATCHES':b?'UNSURE':'NOT FOUND')+'</span></div>';
-    const ns=(src.newest||[]).slice(0,5);
-    h+='<div class="ff-row"><span class="k">Newest source files</span><span class="m">'+(ns.length?ns.map((s,i)=>(i+1)+'. '+(i===0?'<b>'+E(s.name)+'</b>':E(s.name))+' · '+E(fdt(s.mtime_iso))+' · '+E(s.app)+(s.in_old?', OLD folder':'')+(i===0?' · <b>newest</b>':'')).join('<br>'):'None found.')+(src.has_indd?'':'<br><span class="ff-sub">No InDesign (.indd) file for this title yet: Affinity files only.</span>')+(src.total>ns.length?'<br><span class="ff-sub">+ '+(src.total-ns.length)+' more, older.</span>':'')+'</span><span class="ff-pill ff-none">'+src.total+' FOUND</span></div>';
+    // r127: one row, the newest source file; older ones behind "Show N older". macOS "._" files are never sources.
+    const all=(src.newest||[]).filter(x=>!String(x.name).startsWith('._')), s0=all[0], older=all.slice(1);
+    const after=(src.newer_than_pdf||[]).filter(x=>!String(x.name).startsWith('._'))[0];
+    const sl=s=>E(s.name)+' · '+E(fdt(s.mtime_iso))+' · '+E(s.app)+(s.in_old?', OLD folder':'');
+    let m=s0?'<b>'+E(s0.name)+'</b> · '+E(fdt(s0.mtime_iso))+' · '+E(s0.app)+(s0.in_old?', OLD folder':''):'None found.';
+    if(after) m+='<br><span class="ff-hl">Saved after the PDF was made'+(s0&&after.name===s0.name?'':': '+E(after.name))+'</span>';
+    if(!src.has_indd) m+='<br><span class="ff-sub">No InDesign (.indd) file for this title yet: Affinity files only.</span>';
+    if(older.length) m+='<br><a href="#" onclick="ffToggleOlder(\''+tid+'\');return false">'+(u.older?'Hide ':'Show ')+older.length+' older</a>'+(u.older?'<br>'+older.map(sl).join('<br>'):'');
+    h+='<div class="ff-row"><span class="k">Newest source file</span><span class="m">'+m+'</span><span class="ff-pill '+(after?'ff-warn':s0?'ff-ok':'ff-none')+'">'+(after?'NEWER THAN PDF':s0?'CURRENT':'NOT FOUND')+'</span></div>';
   }
   // 3. checks
   h+='<div class="ff-sec">Checks on THIS file</div>';
@@ -164,10 +171,10 @@ function ffRender(tid){
   h+='<div class="ff-sec">Printer</div>';
   printers.forEach(p=>{
     const open=u.sendOpen===p.name;
-    h+='<div class="ff-row"><span class="k">Printer: '+E(p.name)+'</span><span class="m">'+(p.sent?'<b>Sent '+E(fd(p.sent))+'</b> · PO: '+(p.po?E(p.po):'none linked'):'Not sent. PO: none linked.')+'</span>'+(p.sent?'<button class="ff-btn" onclick="ffSendOpen(\''+tid+'\',\''+E(p.name)+'\')">Edit</button>':'<button class="ff-btn go" onclick="ffSendOpen(\''+tid+'\',\''+E(p.name)+'\')">Mark as sent…</button>')+'</div>';
+    h+='<div class="ff-row"><span class="k">Printer: '+E(p.name)+'</span><span class="m">'+(p.sent?'<b>Last sent '+E(lastDate(p.sent))+'</b> · '+E(poText(p.po))+(p.file?'<br>'+E(p.file):''):'Not sent.')+'</span>'+(p.sent?'<button class="ff-btn" onclick="ffSendOpen(\''+tid+'\',\''+E(p.name)+'\')">Edit</button>':'<button class="ff-btn go" onclick="ffSendOpen(\''+tid+'\',\''+E(p.name)+'\')">Mark as sent…</button>')+'</div>';
     if(open) h+='<div class="ff-form"><label>Sent on <input type="date" id="ff-sd-'+cid(tid+p.name)+'" value="'+E(p.sent||today())+'"></label><label>PO <input type="text" id="ff-po-'+cid(tid+p.name)+'" value="'+E(p.po)+'" placeholder="PO number, e.g. PO-0018"></label><button class="ff-btn go" onclick="ffSendSave(\''+tid+'\',\''+E(p.name)+'\')">Save</button>'+(p.sent?'<button class="ff-btn" onclick="ffSendClear(\''+tid+'\',\''+E(p.name)+'\')">Clear sent</button>':'')+'<button class="ff-btn" onclick="ffSendOpen(\''+tid+'\',\'\')">Cancel</button></div>';
   });
-  h+='<div class="ff-row"><span class="k">Printers for this title</span><span class="m">Each title keeps its own list, with a sent date and PO for each printer. The “Sent?” box reads “Sent to 1 of '+(printers.length||3)+'” and so on.</span><button class="ff-btn" onclick="ffEditToggle(\''+tid+'\')">Add / change printers</button></div>';
+  h+='<div class="ff-row"><span class="k">Printers for this title</span><span class="m"></span><button class="ff-btn" onclick="ffEditToggle(\''+tid+'\')">Add / change printers</button></div>';
   if(u.edit){ const names=Array.from(new Set(KNOWN_PRINTERS.concat(printers.map(p=>p.name))));
     h+='<div class="ff-form">'+names.map((n,i)=>'<label><input type="checkbox" id="ff-pe-'+cid(tid)+'-'+i+'" data-n="'+E(n)+'" '+(printers.some(p=>p.name===n)?'checked':'')+'> '+E(n)+'</label>').join('')+'<label>Add another <input type="text" id="ff-pn-'+cid(tid)+'" placeholder="printer name"></label><button class="ff-btn go" onclick="ffEditSave(\''+tid+'\','+names.length+')">Save printers</button><button class="ff-btn" onclick="ffEditToggle(\''+tid+'\')">Cancel</button></div>'; }
   h+='<div class="ff-row"><span class="k">eBook final</span><span class="m">'+(ck.epub?E(ck.epub.detail||ck.epub.result)+' · '+E(fdt(ck.epub.run_at)):'Not set up for this title.')+'</span><span class="ff-pill ff-none">'+(ck.epub?E(ck.epub.result):'N/A')+'</span></div>';
@@ -203,11 +210,15 @@ window.ffReveal=async tid=>{ const f=folderFor(tid); if(!f) return; const p=f.ca
   catch(e){ try{ await navigator.clipboard.writeText(p); }catch(_){} u.msg='Reveal helper not reachable; path copied: '+p; }
   ffRender(tid); };
 window.ffToggleList=tid=>{ const u=U(tid); u.showList=!u.showList; ffRender(tid); };
+window.ffToggleOlder=tid=>{ const u=U(tid); u.older=!u.older; ffRender(tid); };
 window.ffToggleMatched=tid=>{ const u=U(tid); u.showMatched=true; ffRender(tid); };
 window.ffSendOpen=(tid,n)=>{ U(tid).sendOpen=n; ffRender(tid); };
 window.ffEditToggle=tid=>{ const u=U(tid); u.edit=!u.edit; ffRender(tid); };
 window.ffApprove=tid=>{ const f=folderFor(tid); if(!f||!f.candidate.sha256) return; save(tid,[{title_id:tid,kind:'approve',key:f.candidate.sha256,value:f.candidate.name,note:f.candidate.revision_code?'Rev '+f.candidate.revision_code:''}],'Approved as the final print file.'); };
-window.ffSendSave=(tid,n)=>{ const d=document.getElementById('ff-sd-'+cid(tid+n)).value, po=document.getElementById('ff-po-'+cid(tid+n)).value.trim(); if(!d) return; U(tid).sendOpen=''; save(tid,[{title_id:tid,kind:'printer_sent',key:n,value:d,note:po}],n+': sent '+d+(po?', '+po:'')+' saved.'); };
+window.ffSendSave=(tid,n)=>{ const d=document.getElementById('ff-sd-'+cid(tid+n)).value, po=document.getElementById('ff-po-'+cid(tid+n)).value.trim(); if(!d) return;
+  // a new send (or a changed date) takes the current print file; editing the PO alone keeps the recorded one
+  const was=printersOf(tid).find(p=>p.name===n), f=folderFor(tid), file=(was&&was.sent===d&&was.file)?was.file:((f&&f.candidate&&f.candidate.name)||'');
+  U(tid).sendOpen=''; save(tid,[{title_id:tid,kind:'printer_sent',key:n,value:d,note:[po,file?'file: '+file:''].filter(Boolean).join(' · ')}],n+': sent '+d+(po?', '+po:'')+' saved.'); };
 window.ffSendClear=(tid,n)=>{ U(tid).sendOpen=''; save(tid,[{title_id:tid,kind:'printer_sent',key:n,value:'',note:'cleared'}],n+': sent date cleared (history kept in the log).'); };
 window.ffTick=(tid,id,on)=>{ save(tid,[{title_id:tid,kind:'proof_tick',key:id,value:on?'1':'0'}],on?'Ticked.':'Left open.'); };
 window.ffEditSave=(tid,n)=>{ const cur=printersOf(tid).map(p=>p.name), want=[]; for(let i=0;i<n;i++){ const el=document.getElementById('ff-pe-'+cid(tid)+'-'+i); if(el&&el.checked) want.push(el.dataset.n); }
