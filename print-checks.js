@@ -880,7 +880,7 @@ const PD_STAGES=['Open','Approved','Applied','Verified'];
 const PD_WHO=['Waiting for your tick','Approved by David','Applied by Dean Thorn in the INDD','Verified by Rosalind (diff on the next PDF)'];
 function pdRows(t){ const k=isbnKey(t); return pck.log.filter(l=>(l.title_id===t.id||(!l.title_id&&k&&l.isbn===k)) && l.source==='proofread'); }
 function pdCov(t){ const k=isbnKey(t); return (pck.cov||[]).find(c=>c.title_id===t.id||(k&&c.title_id===k))||null; }
-const pdMark=o=>{ const v=o.david_status; return v==='Done'||v==='Closed'?'Done':v==='Leave'?'Leave':'Open'; };
+const pdMark=o=>{ const v=o.david_status; return v==='Done'||v==='Closed'?'Done':v==='Leave'?'Leave':v==='Author'?'Author':'Open'; };   // 23-12 David: Author = the author is to check; never applied
 const pdSt=o=>{ const i=PD_STAGES.indexOf(o.fix_state); return i<0?0:i; };
 const pdPg=o=>pqNum(o.pdf_page);
 const pdN=v=>{ const n=parseInt(v,10); return isNaN(n)?0:n; };
@@ -902,7 +902,7 @@ function pdIds(q){ return String(q||'').toUpperCase().split(/[\s,;]+/).map(x=>x.
 function pdNum(o){ return String(o.reg_id||'').replace(/^.*?-0*(?=\d)/,''); }
 function pdFindHit(o,ids){ const n=pdNum(o); return ids.some(i=>n===i||(/[^0-9]/.test(i)&&String(o.reg_id||'').toUpperCase().includes(i))); }
 // 24-11 David: ONE progress number. Every row is in exactly one of three buckets (fin + you + team = all rows).
-const pdBucket=o=>{ const m=pdMark(o); if(m==='Leave'||o.fix_state==='Closed') return 'fin'; if(o.reopened==='TRUE') return 'team'; if(m==='Done'||pdSt(o)>=2) return 'fin'; return pdSt(o)===1?'team':'you'; };
+const pdBucket=o=>{ const m=pdMark(o); if(m==='Leave'||o.fix_state==='Closed') return 'fin'; if(m==='Author'||o.reopened==='TRUE') return 'team'; if(m==='Done'||pdSt(o)>=2) return 'fin'; return pdSt(o)===1?'team':'you'; };
 const PD_BK={fin:['✓','Finished','bk-fin'],you:['●','Left for you','bk-you'],team:['◷','With the team','bk-team']};
 function pdProgHtml(all){ const n=all.length, f=all.filter(o=>pdBucket(o)==='fin').length, tm=all.filter(o=>pdBucket(o)==='team').length, y=n-f-tm, pc=n?Math.round(f/n*100):0;
   return `<div class="big3"><span class="p-fin">Finished ${f} <small>of ${n}</small></span><span class="p-you">Left for you ${y}</span><span class="p-team">With the team ${tm}</span></div><div class="pbar" role="img" aria-label="${f} of ${n} finished"><i class="f" style="width:${n?f/n*100:0}%"></i><i class="t" style="width:${n?tm/n*100:0}%"></i></div><div class="pnote">${pc}% finished. Mark a row Done or Leave and these numbers change straight away.</div>`; }
@@ -913,9 +913,9 @@ function pdStOk(o,st){ return st==='all'||pdBucket(o)===st; }
 function pdView(t,pd,stOv){ const st=stOv||pd.st, ids=pdIds(pd.q);
   if(ids.length) return pdRows(t).filter(o=>pdFindHit(o,ids));    // Find by ID ignores every filter on purpose
   return pdRows(t).filter(o=>pdStOk(o,st)&&(pd.rt==='ALL'||o.route===pd.rt)&&(pd.sv==='any'||o.severity===pd.sv)&&!(pd.hd&&pd.st!=='fin'&&pdHideRow(o))); }
-function pdBulkRows(t,k){ return pdView(t,pdU(t.id)).filter(o=>o.route==='FIX'&&pdMark(o)!=='Leave'&&pdSt(o)===0&&!pdHold(o)&&pdMark(o)!=='Done'); }   // 24-11 David: the button counts only rows still needing a fix (Open, not marked Done, not Applied/Verified, not HOLD-BACK, not Leave)
+function pdBulkRows(t,k){ return pdView(t,pdU(t.id)).filter(o=>o.route==='FIX'&&!['Leave','Author','Done'].includes(pdMark(o))&&pdSt(o)===0&&!pdHold(o)); }   // 24-11 David: the button counts only rows still needing a fix (Open, not marked Done, not Applied/Verified, not HOLD-BACK, not Leave)
 function pdHold(o){ return /^HOLD-BACK/.test(o.suggestion||''); }
-function pdBulkHeld(t,k){ return pdView(t,pdU(t.id)).filter(o=>o.route==='FIX'&&pdMark(o)!=='Leave'&&pdSt(o)===0&&pdHold(o)); }
+function pdBulkHeld(t,k){ return pdView(t,pdU(t.id)).filter(o=>o.route==='FIX'&&!['Leave','Author'].includes(pdMark(o))&&pdSt(o)===0&&pdHold(o)); }
 // 02-12 David YES (Export): "Export open rows (CSV)" + "Copy list". Copy-only: reads the same pdView() the list shows, writes nothing back.
 // Exports exactly the rows the Show / Route / Severity filters show, ALWAYS minus Finished rows (Done / Leave / Closed / applied), in PDF page order.
 // Find-by-ID is ignored (it overrides the filters on purpose); the export follows the filters.
@@ -928,7 +928,7 @@ const PD_CSV_COLS=['ID','PDF page','folio','severity','route','type','quote from
 function pdCsvCell(v){ let x=String(v==null?'':v); if(/^[=+\-@\t\r]/.test(x)) x="'"+x; return /[",\r\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x; }
 function pdCsvText(rows){ const line=a=>a.map(pdCsvCell).join(',');
   return '﻿'+[line(PD_CSV_COLS)].concat(rows.map(o=>{ const x=pdIssueSug(o);
-    return line([o.reg_id,o.pdf_page,o.folio||o.proof_page||'',o.severity,o.route,o.type,o.quote,x.issue,x.sug,pdSafe(o),pdBucket(o)==='team'?'with the team':'open',o.david_note||'']); })).join('\r\n')+'\r\n'; }
+    return line([o.reg_id,o.pdf_page,o.folio||o.proof_page||'',o.severity,o.route,o.type,o.quote,x.issue,x.sug,pdSafe(o),pdMark(o)==='Author'?'for the author':pdBucket(o)==='team'?'with the team':'open',o.david_note||'']); })).join('\r\n')+'\r\n'; }
 function pdExportName(t,pd){ const nm=String(t.title||'title').replace(/[\\/:*?"<>|]+/g,'').replace(/\s+/g,' ').trim().slice(0,100)||'title';
   return nm+' - Proofread open'+(pd.sv!=='any'?' '+pd.sv:'')+(pd.rt!=='ALL'?' '+pd.rt:'')+' - '+pdIsoNow().slice(0,10)+'.csv'; }
 function pdListText(rows){ return rows.map(o=>{ const x=pdIssueSug(o), pg=String(o.pdf_page||'').trim();
@@ -941,6 +941,7 @@ function pdExportCsv(tid){ try{ const t=getTitle(tid); if(!t) return pdMsg('Expo
 function pdCopyList(tid,btn){ try{ const t=getTitle(tid); if(!t) return pdMsg('Copy failed: title not found'); const rows=pdExportRows(t,pdU(tid)); if(!rows.length) return pdMsg('Nothing to copy: no open rows match these filters'); ctCopyText(pdListText(rows),null,'Copied '+rows.length+' open row'+(rows.length===1?'':'s')); }catch(err){ pdMsg('Copy failed: '+(err&&err.message||err)); } }
 function pdOkBox(tid,o,g){ const m=pdMark(o), a=pdSt(o);
   if(o.route==='AUTHOR') return '<div class="okn">Author query: your answer goes in the box</div>';
+  if(m==='Author') return '<div class="okn">For the author to check: not applied</div>';
   if(m==='Leave') return '<div class="okn">Left: never actioned</div>';
   if(a>=2) return `<div class="okn">${e(PD_WHO[a])}</div>`;
   const dis=!g.ok||!pdColsReady();
@@ -953,21 +954,22 @@ const PD_MOVE={SAFE:'No lines or pages should move.',CHECK:'Dean checks the layo
 function pdFindBox(o){ const sug=String(o.suggestion||o.entry||'').replace(/^HOLD-BACK:\s*/,''), held=pdHold(o), ty=String(o.type||'').toLowerCase();
   const what=(PD_WHAT[ty]||e(o.type||'Needs a look'))+(o.confidence==='Unverified'?' <span class="unv" title="The proofreader could not check this against a source">(not checked against a source)</span>':'');
   let opts;
-  if(o.route==='AUTHOR') opts='<b>Your note</b> goes to the author as your question or answer. <b>Leave</b>: no query goes to the author.';
+  if(pdMark(o)==='Author') opts='Goes on the list of queries for the author. Your note goes with it. Nothing is changed in the book until the author answers.';
+  else if(o.route==='AUTHOR') opts='<b>Your note</b> goes to the author as your question or answer. <b>Leave</b>: no query goes to the author.';
   else if(o.route==='QUERY') opts='Decide, write the answer in your note, then tick <b>OK for team to fix</b>: Dean applies it. <b>Leave</b>: stays as it is.';
   else opts=(held?'Touches a fact, so it is your call (left out of the bulk approve). ':'')+'<b>OK for team to fix</b>: Dean changes it in the InDesign file'+(pdSafe(o)?'. '+PD_MOVE[pdSafe(o)]:'.')+' <b>Leave</b>: stays as it is.';
   const ti=[o.reg_status&&'Register: '+o.reg_status,o.confidence&&'Confidence: '+o.confidence,o.earlier_id&&o.earlier_id!=='-'&&'Earlier ID: '+o.earlier_id].filter(Boolean).map(e).join(' · ');
   return `<div class="fbx"><div><b>What</b> ${what}</div><div><b>We suggest</b> ${e(sug)}</div><div class="opts"><b>If you choose</b> ${opts}</div>${ti?`<details class="ti"><summary>team info</summary>${ti}</details>`:''}</div>`; }
 // 22-12 David: grey = ticked (fix_state Approved) but not yet handed to Dean (batch_id empty; --export-fix --apply stamps it). Reopened and Leave rows excluded.
-const pdWaitHand=o=>pdSt(o)===1&&!String(o.batch_id||'').trim()&&o.reopened!=='TRUE'&&pdMark(o)!=='Leave';
-function pdRowHtml(tid,o,g){ const m=pdMark(o), cls=m==='Open'?'s-open':m==='Done'?'s-closed':'s-leave', k=e(o.key), pdf=o.pdf_page||'', folio=o.folio||o.proof_page||'';
+const pdWaitHand=o=>pdSt(o)===1&&!String(o.batch_id||'').trim()&&o.reopened!=='TRUE'&&pdMark(o)!=='Leave'&&pdMark(o)!=='Author';
+function pdRowHtml(tid,o,g){ const m=pdMark(o), cls=m==='Open'||m==='Author'?'s-open':m==='Done'?'s-closed':'s-leave', k=e(o.key), pdf=o.pdf_page||'', folio=o.folio||o.proof_page||'';
   const earlier=o.earlier_id&&o.earlier_id!=='-'?'earlier: '+e(o.earlier_id):'new', reop=o.reopened==='TRUE', wait=pdWaitHand(o);
-  const bkL=(wait&&pdBucket(o)==='team')?'Ticked, not yet handed over':PD_BK[pdBucket(o)][1];
+  const bkL=m==='Author'?'For the author':(wait&&pdBucket(o)==='team')?'Ticked, not yet handed over':PD_BK[pdBucket(o)][1];
   return `<tr class="${cls}${wait?' wait':''}${pdU(tid).hit===o.key?' hit':''}" id="pd-${cssId(o.key)}"><td class="id"><span class="bk ${PD_BK[pdBucket(o)][2]}" title="${bkL}">${PD_BK[pdBucket(o)][0]} ${bkL}</span><br>${e(o.reg_id)}<small>${earlier}</small></td>
   <td class="pg"><b>p.${e(pdf)}</b><span>folio ${e(folio)}</span></td>
   <td><span class="sev ${e(o.severity)}">${e(o.severity)}</span></td>
   <td>${pdIds(pdU(tid).q).length?`<span class="where" title="Find by ID ignores your filters. This is where the row normally lives.">Found: ${e(pdWhere(o))}</span>`:''}<span class="type">${e(o.type)}</span>${o.route==='FIX'&&pdSafe(o)?(pdSt(o)>=2?`<span class="sc sc-done" title="${e(PD_SC_TIP)} Already applied by Dean.">${pdSafe(o)} · applied</span>`:`<span class="sc sc-${pdSafe(o)}" title="${e(PD_SC_TIP)} Team view: shows Dean how much a fix might move the layout.">${pdSafe(o)}</span>`):''}${pdHold(o)?'<span class="hold" title="Touches a fact, David decides. Left out of bulk approve; tick individually.">HOLD-BACK</span>':''}${reop?'<span class="reop" title="Rosalind’s check says this was not fixed on the latest PDF">NOT FIXED, back with the team</span>':''}<div class="quote">${e(o.quote)}</div>${pdFindBox(o)}</td>
-  <td><div class="cl"><select data-k="${k}" data-f="pdmark" aria-label="Your mark" onchange="pdSetMark('${tid}',this.dataset.k,this.value)">${['Open','Done','Leave'].map(x=>`<option ${m===x?'selected':''}>${x}</option>`).join('')}</select><span class="dt">${o.david_note_date?e(dm(o.david_note_date)):''}</span>${pdOkBox(tid,o,g)}<textarea class="note" rows="4" data-k="${k}" data-f="pdnote" placeholder="${o.route==='AUTHOR'?'My answer for the author':'Your note'}" aria-label="Your note" oninput="pdNote('${tid}',this.dataset.k,this.value)">${e(o.david_note||'')}</textarea>${m==='Leave'&&!String(o.david_note||'').trim()?'<div class="okn">Please add a note on why you are leaving this.</div>':''}<div class="pck-saved" id="pd-sv-${cssId(o.key)}"></div></div></td></tr>`; }
+  <td><div class="cl"><select data-k="${k}" data-f="pdmark" aria-label="Your mark" onchange="pdSetMark('${tid}',this.dataset.k,this.value)">${['Open','Done','Leave','Author'].map(x=>`<option ${m===x?'selected':''}>${x}</option>`).join('')}</select><span class="dt">${o.david_note_date?e(dm(o.david_note_date)):''}</span>${pdOkBox(tid,o,g)}<textarea class="note" rows="4" data-k="${k}" data-f="pdnote" placeholder="${o.route==='AUTHOR'?'My answer for the author':'Your note'}" aria-label="Your note" oninput="pdNote('${tid}',this.dataset.k,this.value)">${e(o.david_note||'')}</textarea>${m==='Leave'&&!String(o.david_note||'').trim()?'<div class="okn">Please add a note on why you are leaving this.</div>':''}<div class="pck-saved" id="pd-sv-${cssId(o.key)}"></div></div></td></tr>`; }
 function pdCoverHtml(t,g,rows){ const cv=g.cv;
   if(!cv) return `<div class="cov"><div class="banner"><div class="big">NOT READY</div><div class="txt">No coverage data for this title yet.</div></div></div><div class="notready">Not ready: nothing for you to do.</div>`;
   const TOT=pdN(cv.pages_total), eye=pdN(cv.pages_read), mech=pdN(cv.pages_skimmed), not=pdN(cv.pages_not_read), blank=pdN(cv.pages_blank), NB=(TOT-blank)>0?TOT-blank:TOT, pct=NB?Math.round(eye/NB*100):0;   // 02-12: % over non-blank pages (blank pages are not readable)
@@ -996,7 +998,7 @@ function pdRender(t,tid){
     const ask=pd.ask?pdBulkRows(t,pd.ask):[];
     const held=pd.ask?pdBulkHeld(t,pd.ask):[];
     const bdis=g.ok&&pdColsReady()?'':'disabled';
-    const view=pdView(t,Object.assign({},pd,{hd:false})), canA=view.filter(o=>o.route==='FIX'&&pdMark(o)!=='Leave'&&pdSt(o)===0&&!pdHold(o)&&pdMark(o)!=='Done'), nDoneBy=view.filter(o=>o.route==='FIX'&&pdMark(o)==='Done'&&pdSt(o)===0&&!pdHold(o)).length, nHold=view.filter(o=>o.route==='FIX'&&pdMark(o)!=='Leave'&&pdSt(o)===0&&pdHold(o)).length, nLeave=view.filter(o=>o.route==='FIX'&&pdMark(o)==='Leave'&&pdSt(o)===0).length, nWait=view.filter(o=>o.route==='FIX'&&pdSt(o)===1).length, nApp=view.filter(o=>o.route==='FIX'&&pdSt(o)>=2).length;
+    const view=pdView(t,Object.assign({},pd,{hd:false})), canA=view.filter(o=>o.route==='FIX'&&!['Leave','Author','Done'].includes(pdMark(o))&&pdSt(o)===0&&!pdHold(o)), nDoneBy=view.filter(o=>o.route==='FIX'&&pdMark(o)==='Done'&&pdSt(o)===0&&!pdHold(o)).length, nHold=view.filter(o=>o.route==='FIX'&&!['Leave','Author'].includes(pdMark(o))&&pdSt(o)===0&&pdHold(o)).length, nLeave=view.filter(o=>o.route==='FIX'&&pdMark(o)==='Leave'&&pdSt(o)===0).length, nWait=view.filter(o=>o.route==='FIX'&&pdSt(o)===1).length, nApp=view.filter(o=>o.route==='FIX'&&pdSt(o)>=2).length;
     const stBase=all.filter(o=>(pd.rt==='ALL'||o.route===pd.rt)&&(pd.sv==='any'||o.severity===pd.sv)), stN={you:stBase.filter(o=>pdBucket(o)==='you').length,team:stBase.filter(o=>pdBucket(o)==='team').length,fin:stBase.filter(o=>pdBucket(o)==='fin').length,all:stBase.length};   // r114: Status counts follow the Hide box
     const hdOn=pd.hd&&pd.st!=='fin', inSt=all.filter(o=>pdStOk(o,pd.st)&&!(hdOn&&pdHideRow(o)));
     const rtN=k=>inSt.filter(o=>o.route===k).length, svN=k=>inSt.filter(o=>(pd.rt==='ALL'||o.route===pd.rt)&&(k==='any'||o.severity===k)).length;
@@ -1042,10 +1044,10 @@ async function pdFlush(tid){
 }
 function pdApprove(o,on){ o.ok_to_fix=on?'TRUE':''; o.ok_to_fix_at=on?pdIsoNow():''; o.fix_state=on?'Approved':'Open'; }
 function pdTick(tid,key,on){ const t=getTitle(tid), o=pdFind(tid,key); if(!o||!t) return; const g=pdGate(t);
-  if(!g.ok||!pdColsReady()||pdMark(o)==='Leave'||o.route==='AUTHOR'||pdSt(o)>=2){ pckRender(tid,true); return; }
+  if(!g.ok||!pdColsReady()||pdMark(o)==='Leave'||pdMark(o)==='Author'||o.route==='AUTHOR'||pdSt(o)>=2){ pckRender(tid,true); return; }
   pdApprove(o,on); pdQueue(tid,o,true,150,false); pdRowUpdate(tid,o,t); }
 function pdSetMark(tid,key,v){ const o=pdFind(tid,key); if(!o) return; o.david_status=v; o.david_note_date=nowStamp().slice(0,10); let fix=false;
-  if(v==='Leave'&&pdSt(o)===1){ pdApprove(o,false); fix=true; }   // Leave withdraws an Approved-but-not-Applied row
+  if((v==='Leave'||v==='Author')&&pdSt(o)===1){ pdApprove(o,false); fix=true; }   // Leave withdraws an Approved-but-not-Applied row
   pdQueue(tid,o,fix,150,true); pdRowUpdate(tid,o,getTitle(tid)); }
 function pdNote(tid,key,val){ const o=pdFind(tid,key); if(!o) return; o.david_note=val; o.david_note_date=nowStamp().slice(0,10); pdQueue(tid,o,false,800,true); }
 // 24-11 r111 (Mia): update ONE row in place. No list rebuild, so no freeze, no jump, no lost click. The list refreshes only on his own action (filter, Find, Fix these, Refresh list, page reload).
